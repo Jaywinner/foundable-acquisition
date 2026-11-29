@@ -49,6 +49,7 @@
             const [loading, setLoading] = useState(false);
             const [notification, setNotification] = useState(null);
             const [showAddModal, setShowAddModal] = useState(false);
+            const [showReportModal, setShowReportModal] = useState(false);
             const [newProspect, setNewProspect] = useState({
                 business_name: '',
                 contact_name: '',
@@ -358,7 +359,20 @@
                                 {/* Today's Report Card */}
                                 {report && (
                                     <div className="bg-white p-6 rounded-2xl shadow-md border border-gray-200">
-                                        <h3 className="text-lg font-bold text-navy mb-3">Daily Executive Summary</h3>
+                                        <div className="flex justify-between items-start mb-3">
+                                            <div>
+                                                <h3 className="text-lg font-bold text-navy">Daily Executive Summary (Lane 3 Buyer Discovery)</h3>
+                                                <p className="text-xs text-gray-500">Autonomous research targeting LabNaturals-style small business buyers.</p>
+                                            </div>
+                                            {report.full_report_markdown && (
+                                                <button 
+                                                    onClick={() => setShowReportModal(true)}
+                                                    className="bg-navy hover:bg-navy/90 text-white font-bold px-3 py-1.5 rounded-xl text-xs shadow transition flex items-center space-x-1"
+                                                >
+                                                    <span>View Full Lane 3 Report</span>
+                                                </button>
+                                            )}
+                                        </div>
                                         <p className="text-sm text-gray-700 leading-relaxed mb-4">{report.summary_text}</p>
                                         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs font-medium text-gray-600 bg-cream p-4 rounded-xl">
                                             <div>Queries Executed: <span className="font-bold text-navy">{report.queries_executed}</span></div>
@@ -842,6 +856,31 @@
                                             </button>
                                         </div>
                                     </form>
+                                </div>
+                            </div>
+                        )}
+                        {/* LANE 3 FULL REPORT MODAL */}
+                        {showReportModal && report && (
+                            <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+                                <div className="bg-white rounded-3xl max-w-4xl w-full p-6 md:p-8 shadow-2xl space-y-4 max-h-[90vh] flex flex-col">
+                                    <div className="flex justify-between items-center border-b pb-3">
+                                        <div>
+                                            <h3 className="text-xl font-black text-navy">Lane 3: LabNaturals-Style Discovery Report</h3>
+                                            <p className="text-xs text-gray-500">Full evidence log, qualification gates, and source audits.</p>
+                                        </div>
+                                        <button onClick={() => setShowReportModal(false)} className="text-gray-400 hover:text-gray-700 text-2xl font-bold">×</button>
+                                    </div>
+                                    <div className="flex-1 overflow-y-auto bg-cream p-6 rounded-2xl border text-xs leading-relaxed font-mono whitespace-pre-wrap text-gray-800">
+                                        {report.full_report_markdown || report.summary_text}
+                                    </div>
+                                    <div className="pt-2 border-t flex justify-end">
+                                        <button 
+                                            onClick={() => setShowReportModal(false)}
+                                            className="px-6 py-2.5 bg-navy hover:bg-navy/90 text-white rounded-xl font-bold text-xs"
+                                        >
+                                            Close Report
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
                         )}

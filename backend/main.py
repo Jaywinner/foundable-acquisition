@@ -426,9 +426,18 @@ def gmail_callback(code: str = None, error: str = None, db: Session = Depends(ge
 
 @app.post("/api/discovery/run")
 def trigger_discovery(db: Session = Depends(get_db)):
-    verified = AutopilotEngine.run_discovery_cycle(db)
-    total = db.query(Prospect).count()
-    return {"status": "success", "discovered_count": verified, "message": f"Discovery complete: audited active prospects. Total verified in database: {total}."}
+    """
+    Executes Autonomous Lane 3: LabNaturals-Style Buyer Discovery.
+    Searches priority community sources, verifies genuine buying intent, and creates the Lane 3 Report.
+    """
+    result = AutopilotEngine.run_discovery_cycle(db)
+    return {
+        "status": "success",
+        "discovered_count": result.get("qualified_count", 0),
+        "watchlist_count": result.get("watchlist_count", 0),
+        "report_markdown": result.get("report_markdown", ""),
+        "message": result.get("message", "Autonomous Lane 3 Discovery completed.")
+    }
 
 # --- AUTOMATION & SETTINGS ---
 @app.get("/api/settings")

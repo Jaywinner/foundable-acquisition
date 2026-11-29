@@ -166,6 +166,7 @@ class DailyReportRecord(Base):
     interested_replies = Column(Integer, default=0)
     meetings_booked = Column(Integer, default=0)
     summary_text = Column(Text)
+    full_report_markdown = Column(Text, nullable=True)
 
 def init_db():
     Base.metadata.create_all(bind=engine)
