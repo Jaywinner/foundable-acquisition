@@ -25,16 +25,30 @@ logger = logging.getLogger(__name__)
 # Email validation using email-validator library
 from email_validator import validate_email, EmailNotValidError
 
-def validate_email_address(email: str) -> None:
-    """Validate email syntax and DNS MX records; raises HTTPException on failure."""
-    if not email:
+def validate_email_syntax(email: str) -> None:
+    """Validate email syntax only (no DNS lookup). Raises HTTPException on failure."""
+    if not email or not email.strip():
         raise HTTPException(status_code=400, detail="Recipient email address cannot be empty.")
     try:
-        validate_email(email, check_deliverability=True)
+        validate_email(email, check_deliverability=False)
     except EmailNotValidError as e:
-        raise HTTPException(status_code=400, detail=f"Email deliverability failed: {str(e)}")
+        raise HTTPException(status_code=400, detail=f"Invalid email address format: {str(e)}")
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"DNS / MX check error: {str(e)}")
+        raise HTTPException(status_code=400, detail=f"Email validation error: {str(e)}")
+
+def validate_email_address(email: str) -> None:
+    """Validate email syntax + DNS MX records (used for prospect creation). Logs warning on DNS failure."""
+    if not email or not email.strip():
+        raise HTTPException(status_code=400, detail="Recipient email address cannot be empty.")
+    try:
+        validate_email(email, check_deliverability=False)
+    except EmailNotValidError as e:
+        raise HTTPException(status_code=400, detail=f"Invalid email address format: {str(e)}")
+    # DNS check is advisory only — log warning but never block
+    try:
+        validate_email(email, check_deliverability=True)
+    except Exception as e:
+        logger.warning(f"MX record advisory check failed for {email}: {e} — proceeding anyway")
 
 
 app = FastAPI(
@@ -254,8 +268,8 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
     if not prospect.contact_email:
         raise HTTPException(status_code=400, detail="Prospect has no contact email.")
 
-    # 1. Triple-confirm deliverability with MX record check
-    validate_email_address(prospect.contact_email)
+    # 1. Validate email syntax only (MX check is advisory, not a blocker for sending)
+    validate_email_syntax(prospect.contact_email)
 
     # 2. Check for real live Gmail Integration
     gmail = db.query(Integration).filter(Integration.service_name == "gmail", Integration.is_connected == True).first()
@@ -267,11 +281,17 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
 
     # 3. Send real email via Google Gmail API
     import httpx
+    from email.mime.multipart import MIMEMultipart
     from email.mime.text import MIMEText
 
-    message = MIMEText(prospect.email_draft or "")
+    message = MIMEMultipart('alternative')
+    message['From'] = gmail.account_email or "me"
     message['To'] = prospect.contact_email
     message['Subject'] = prospect.email_subject or "Foundable By Jay"
+
+    plain_body = prospect.email_draft or ""
+    message.attach(MIMEText(plain_body, 'plain'))
+
     raw_message = base64.urlsafe_b64encode(message.as_bytes()).decode('utf-8')
 
     headers = {
@@ -315,6 +335,20 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
 
     if response.status_code != 200:
         error_detail = response.text
+        # Give the user a clear, actionable message for auth errors
+        if response.status_code == 401:
+            user_message = (
+                "Your Gmail authorisation has expired. Please go to Settings and click "
+                "'Reconnect Gmail Account' to re-authorise, then try sending again."
+            )
+        elif response.status_code == 403:
+            user_message = (
+                "Gmail permission denied. Your account may not have the gmail.send scope. "
+                "Please reconnect your Gmail account under Settings."
+            )
+        else:
+            user_message = f"Gmail API error {response.status_code}: {error_detail}"
+
         db.add(OutreachMessage(
             prospect_id=prospect.id,
             subject=prospect.email_subject or "Quick thought",
@@ -323,7 +357,7 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
             error_message=f"Gmail API error ({response.status_code}): {error_detail}"
         ))
         db.commit()
-        raise HTTPException(status_code=400, detail=f"Gmail API rejected send ({response.status_code}): {error_detail}")
+        raise HTTPException(status_code=400, detail=user_message)
 
     prospect.email_status = "sent"
     prospect.last_contact_date = datetime.utcnow()
@@ -350,6 +384,73 @@ def gmail_status(db: Session = Depends(get_db)):
     if not integration or not integration.is_connected or not integration.access_token:
         return {"connected": False, "email": None}
     return {"connected": True, "email": integration.account_email}
+
+@app.get("/api/auth/gmail/test")
+def gmail_test(db: Session = Depends(get_db)):
+    """
+    Live-tests the Gmail connection by calling the Gmail profile API with the stored token.
+    Returns whether the token is valid and the gmail.send scope is accessible.
+    """
+    import httpx
+    integration = db.query(Integration).filter(Integration.service_name == "gmail").first()
+    if not integration or not integration.is_connected or not integration.access_token:
+        return {
+            "token_valid": False,
+            "email": None,
+            "detail": "No Gmail account connected. Please connect via Settings."
+        }
+
+    try:
+        resp = httpx.get(
+            "https://www.googleapis.com/gmail/v1/users/me/profile",
+            headers={"Authorization": f"Bearer {integration.access_token}"},
+            timeout=10.0
+        )
+        if resp.status_code == 200:
+            profile = resp.json()
+            return {
+                "token_valid": True,
+                "email": profile.get("emailAddress", integration.account_email),
+                "detail": "Gmail token is valid and active. Ready to send emails."
+            }
+        elif resp.status_code == 401:
+            # Try refreshing
+            client_id = os.environ.get("GMAIL_CLIENT_ID")
+            client_secret = os.environ.get("GMAIL_CLIENT_SECRET")
+            if integration.refresh_token and client_id and client_secret:
+                refresh_resp = httpx.post("https://oauth2.googleapis.com/token", data={
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": integration.refresh_token,
+                    "grant_type": "refresh_token"
+                }, timeout=10.0)
+                if refresh_resp.status_code == 200:
+                    new_token = refresh_resp.json().get("access_token")
+                    integration.access_token = new_token
+                    integration.updated_at = datetime.utcnow()
+                    db.commit()
+                    return {
+                        "token_valid": True,
+                        "email": integration.account_email,
+                        "detail": "Token was expired but has been refreshed automatically. Ready to send."
+                    }
+            return {
+                "token_valid": False,
+                "email": integration.account_email,
+                "detail": "Gmail token expired and could not be refreshed. Please reconnect your Gmail account under Settings."
+            }
+        else:
+            return {
+                "token_valid": False,
+                "email": integration.account_email,
+                "detail": f"Gmail API returned unexpected status {resp.status_code}: {resp.text}"
+            }
+    except Exception as e:
+        return {
+            "token_valid": False,
+            "email": None,
+            "detail": f"Could not reach Gmail API: {str(e)}"
+        }
 
 @app.get("/api/auth/gmail/connect")
 def gmail_connect():

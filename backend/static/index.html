@@ -47,6 +47,7 @@
             const [selectedProspect, setSelectedProspect] = useState(null);
             const [gmailStatus, setGmailStatus] = useState({ connected: false, email: null });
             const [loading, setLoading] = useState(false);
+            const [sendingId, setSendingId] = useState(null);
             const [notification, setNotification] = useState(null);
             const [showAddModal, setShowAddModal] = useState(false);
             const [showReportModal, setShowReportModal] = useState(false);
@@ -113,6 +114,21 @@
                 }
             };
 
+            const testGmailConnection = async () => {
+                showNotification('Testing Gmail connection...', 'info', 3000);
+                try {
+                    const res = await fetch('/api/auth/gmail/test');
+                    const data = await res.json();
+                    if (data.token_valid) {
+                        showNotification(`Gmail OK: ${data.detail}`, 'success', 8000);
+                    } else {
+                        showNotification(`Gmail Issue: ${data.detail}`, 'error', 10000);
+                    }
+                } catch (e) {
+                    showNotification('Could not reach test endpoint. Check your connection.', 'error', 8000);
+                }
+            };
+
             const triggerDiscovery = async () => {
                 setLoading(true);
                 try {
@@ -155,19 +171,21 @@
             };
 
             const sendEmail = async (id) => {
+                setSendingId(id);
                 try {
-                    const res = await fetch(`/api/prospects/${id}/send-email`, { method: 'POST' });
-
+                    const res = await fetch(/api/prospects//send-email, { method: 'POST' });
                     const data = await res.json();
                     if (res.ok) {
-                        showNotification(data.message || 'Email sent successfully!', 'success');
+                        showNotification(data.message || 'Email sent successfully!', 'success', 7000);
                     } else {
-                        showNotification(data.detail || 'Failed to send email', 'error');
+                        const errMsg = data.detail || 'Failed to send email. Check Gmail connection in Settings.';
+                        showNotification(errMsg, 'error', 10000);
                     }
                     fetchData();
                 } catch (e) {
-                    showNotification('Send email request failed', 'error');
+                    showNotification('Send email failed — network error. Please try again.', 'error', 8000);
                 }
+                setSendingId(null);
             };
 
             const rejectEmail = async (id) => {
@@ -222,9 +240,9 @@
                 }
             };
 
-            const showNotification = (msg, type) => {
+            const showNotification = (msg, type, duration = 5000) => {
                 setNotification({ msg, type });
-                setTimeout(() => setNotification(null), 4000);
+                setTimeout(() => setNotification(null), duration);
             };
 
             return (
@@ -576,7 +594,7 @@
                                                 {p.email_status === 'pending_approval' && (
                                                     <button onClick={() => approveEmail(p.id)} className="bg-gold hover:bg-gold/90 text-navy font-bold px-4 py-2 rounded-xl text-xs">Approve Draft</button>
                                                 )}
-                                                <button onClick={() => sendEmail(p.id)} className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-xl text-xs">Send Email Now</button>
+                                                <button onClick={() => sendEmail(p.id)} disabled={sendingId === p.id} className={`font-bold px-4 py-2 rounded-xl text-xs text-white transition ${sendingId === p.id ? 'bg-emerald-400 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-700'}`}>{sendingId === p.id ? '⏳ Sending...' : 'Send Email Now'}</button>
                                                 <button onClick={() => rejectEmail(p.id)} className="bg-gray-200 hover:bg-gray-300 text-gray-700 font-bold px-4 py-2 rounded-xl text-xs">Reject</button>
                                             </div>
                                         </div>
@@ -730,12 +748,22 @@
                                                     {gmailStatus.connected ? 'Live Connected' : 'Not Connected'}
                                                 </span>
                                             </div>
-                                            <button 
-                                                onClick={connectGmail}
-                                                className="bg-navy text-white font-bold px-4 py-2 rounded-xl text-xs shadow hover:bg-navy/90 transition"
-                                            >
-                                                {gmailStatus.connected ? 'Reconnect Gmail Account' : 'Connect Gmail Account'}
-                                            </button>
+                                            <div className="flex items-center space-x-2">
+                                                <button 
+                                                    onClick={connectGmail}
+                                                    className="bg-navy text-white font-bold px-4 py-2 rounded-xl text-xs shadow hover:bg-navy/90 transition"
+                                                >
+                                                    {gmailStatus.connected ? 'Reconnect Gmail Account' : 'Connect Gmail Account'}
+                                                </button>
+                                                {gmailStatus.connected && (
+                                                    <button 
+                                                        onClick={testGmailConnection}
+                                                        className="bg-emerald-100 text-emerald-800 font-bold px-4 py-2 rounded-xl text-xs shadow hover:bg-emerald-200 transition"
+                                                    >
+                                                        Test Send Connection
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
 
                                         <div>
