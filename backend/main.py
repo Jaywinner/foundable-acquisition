@@ -27,9 +27,10 @@ def validate_email_address(email: str) -> None:
         raise HTTPException(status_code=400, detail=str(e))
 
 
+app = FastAPI(
     title="Foundable Acquisition API",
     description="Autonomous Client Discovery, Research, Personalised Outreach & Email Automation Platform for Foundable By Jay",
-    version="1.0.0"
+    version="1.0.0",
 )
 
 app.add_middleware(
@@ -152,19 +153,8 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
     if not prospect:
         raise HTTPException(status_code=404, detail="Prospect not found")
     
-    # Validate email address using email-validator library
+    # Validate email address (format + MX records) using email-validator
     validate_email_address(prospect.contact_email)
-    import re, dns.resolver
-    email_regex = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
-    if not re.match(email_regex, prospect.contact_email):
-        raise HTTPException(status_code=400, detail="Invalid email format")
-    domain = prospect.contact_email.split('@')[1]
-    try:
-        mx = dns.resolver.resolve(domain, 'MX')
-        if not mx:
-            raise HTTPException(status_code=400, detail=f"Domain '{domain}' has no MX records")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"MX lookup failed for domain '{domain}': {e}")
 
     gmail_integration = db.query(Integration).filter(Integration.service_name == "gmail", Integration.is_connected == True).first()
     
