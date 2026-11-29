@@ -154,7 +154,14 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Prospect not found")
     
     # Validate email address (format + MX records) using email-validator
-    validate_email_address(prospect.contact_email)
+    # Only block sending for live Gmail; allow simulated sends to proceed with a warning
+    email_valid = True
+    email_validation_error = None
+    try:
+        validate_email_address(prospect.contact_email)
+    except HTTPException as ve:
+        email_valid = False
+        email_validation_error = ve.detail
 
     gmail_integration = db.query(Integration).filter(Integration.service_name == "gmail", Integration.is_connected == True).first()
     
@@ -166,6 +173,9 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
             error_msg = "Live Gmail sending requires real GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET configured in Render Environment Variables. Using simulation mode."
             send_mode = "simulated_fallback"
         else:
+            # Block live Gmail sends if email validation failed
+            if not email_valid:
+                raise HTTPException(status_code=400, detail=f"Cannot send live email: {email_validation_error}")
             import httpx
             import base64
             from email.mime.text import MIMEText
@@ -213,10 +223,14 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
     if status_val == "failed":
         raise HTTPException(status_code=400, detail=f"Failed to send email: {error_msg}")
     
+    response_msg = f"Email successfully sent to {prospect.contact_email} via {send_mode}."
+    if not email_valid:
+        response_msg += f" (Warning: email validation issue: {email_validation_error})"
+
     return {
         "status": "success", 
         "send_mode": send_mode,
-        "message": f"Email successfully sent to {prospect.contact_email} via {send_mode}."
+        "message": response_msg
     }
 
 # --- GMAIL OAUTH AUTHENTICATION ---
