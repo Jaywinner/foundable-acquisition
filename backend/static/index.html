@@ -48,6 +48,18 @@
             const [gmailStatus, setGmailStatus] = useState({ connected: false, email: null });
             const [loading, setLoading] = useState(false);
             const [notification, setNotification] = useState(null);
+            const [showAddModal, setShowAddModal] = useState(false);
+            const [newProspect, setNewProspect] = useState({
+                business_name: '',
+                contact_name: '',
+                contact_email: '',
+                business_category: '',
+                city: '',
+                country: 'United States',
+                business_website: ''
+            });
+            const [searchTerm, setSearchTerm] = useState('');
+            const [filterClass, setFilterClass] = useState('');
 
             const fetchData = async () => {
                 try {
@@ -143,7 +155,8 @@
 
             const sendEmail = async (id) => {
                 try {
-                    const res = await fetch(`/api/prospects/${id}/send-email`, { method: 'POST' });
+                    const res = await fetch(`/api/prospects/${id}/send-email`, { method: 'POST' });
+
                     const data = await res.json();
                     if (res.ok) {
                         showNotification(data.message || 'Email sent successfully!', 'success');
@@ -160,6 +173,52 @@
                 await fetch(`/api/prospects/${id}/reject-email`, { method: 'POST' });
                 showNotification('Email draft rejected.', 'info');
                 fetchData();
+            };
+
+            const handleAddProspect = async (e) => {
+                e.preventDefault();
+                if (!newProspect.business_name || !newProspect.contact_email) {
+                    showNotification('Business Name and Contact Email are required.', 'error');
+                    return;
+                }
+                try {
+                    const res = await fetch('/api/prospects', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(newProspect)
+                    });
+                    const data = await res.json();
+                    if (!res.ok) {
+                        showNotification(data.detail || 'Failed to add prospect.', 'error');
+                        return;
+                    }
+                    showNotification(data.message || 'Real prospect added and verified!', 'success');
+                    setShowAddModal(false);
+                    setNewProspect({
+                        business_name: '',
+                        contact_name: '',
+                        contact_email: '',
+                        business_category: '',
+                        city: '',
+                        country: 'United States',
+                        business_website: ''
+                    });
+                    fetchData();
+                } catch (err) {
+                    showNotification('Network error while adding prospect.', 'error');
+                }
+            };
+
+            const deleteProspect = async (id, name) => {
+                if (!confirm(`Delete prospect "${name}"?`)) return;
+                try {
+                    const res = await fetch(`/api/prospects/${id}`, { method: 'DELETE' });
+                    const data = await res.json();
+                    showNotification(data.message || 'Prospect removed.', 'info');
+                    fetchData();
+                } catch (err) {
+                    showNotification('Failed to remove prospect.', 'error');
+                }
             };
 
             const showNotification = (msg, type) => {
@@ -346,16 +405,28 @@
                                 <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white p-4 rounded-2xl shadow-sm border border-gray-200">
                                     <input 
                                         type="text" 
+                                        value={searchTerm}
+                                        onChange={(e) => setSearchTerm(e.target.value)}
                                         placeholder="Search prospects by name, city or industry..." 
                                         className="w-full md:w-96 px-4 py-2.5 bg-cream rounded-xl text-sm border-none focus:ring-2 focus:ring-navy"
                                     />
-                                    <div className="flex items-center space-x-2">
+                                    <div className="flex items-center space-x-3">
                                         <span className="text-xs font-bold text-gray-500 uppercase">Filter:</span>
-                                        <select className="px-3 py-2 bg-cream rounded-xl text-sm font-medium">
+                                        <select 
+                                            value={filterClass} 
+                                            onChange={(e) => setFilterClass(e.target.value)}
+                                            className="px-3 py-2 bg-cream rounded-xl text-sm font-medium"
+                                        >
                                             <option value="">All Classifications</option>
                                             <option value="HOT">HOT Leads</option>
                                             <option value="B">Strong Opportunity (B)</option>
                                         </select>
+                                        <button 
+                                            onClick={() => setShowAddModal(true)} 
+                                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2 rounded-xl text-xs flex items-center space-x-1 shadow transition"
+                                        >
+                                            <span>+ Add Real Prospect</span>
+                                        </button>
                                     </div>
                                 </div>
 
@@ -373,7 +444,17 @@
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-gray-200 text-sm">
-                                                {prospects.map(p => (
+                                                {prospects
+                                                    .filter(p => {
+                                                        const matchSearch = !searchTerm || 
+                                                            p.business_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                                                            (p.city && p.city.toLowerCase().includes(searchTerm.toLowerCase())) ||
+                                                            (p.business_category && p.business_category.toLowerCase().includes(searchTerm.toLowerCase())) ||
+                                                            (p.contact_email && p.contact_email.toLowerCase().includes(searchTerm.toLowerCase()));
+                                                        const matchClass = !filterClass || p.lead_classification === filterClass;
+                                                        return matchSearch && matchClass;
+                                                    })
+                                                    .map(p => (
                                                     <tr key={p.id} className="hover:bg-cream/50 transition">
                                                         <td className="p-4 font-bold text-navy">
                                                             {p.business_name}
@@ -393,13 +474,23 @@
                                                             <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-gray-100 text-gray-700 capitalize">{p.email_status}</span>
                                                         </td>
                                                         <td className="p-4 space-x-2">
-                                                            <button onClick={() => { setSelectedProspect(p); setActiveTab('research'); }} className="text-xs font-bold text-navy hover:underline">Research</button>
+                                                            <button onClick={() => { setSelectedProspect(p); setActiveTab('research'); }} className="text-xs font-bold text-navy hover:underline">View</button>
                                                             {p.email_status === 'pending_approval' && (
                                                                 <button onClick={() => approveEmail(p.id)} className="text-xs font-bold text-gold hover:underline">Approve</button>
                                                             )}
+                                                            <button onClick={() => deleteProspect(p.id, p.business_name)} className="text-xs font-bold text-red-500 hover:underline">Delete</button>
                                                         </td>
                                                     </tr>
                                                 ))}
+                                                {prospects.length === 0 && (
+                                                    <tr>
+                                                        <td colSpan="6" className="p-8 text-center text-gray-500">
+                                                            <p className="font-semibold text-navy text-sm mb-1">No prospects in database yet</p>
+                                                            <p className="text-xs mb-3">All fake/simulation data has been purged. Click below to add your first real business prospect.</p>
+                                                            <button onClick={() => setShowAddModal(true)} className="bg-emerald-600 text-white font-bold px-4 py-2 rounded-xl text-xs shadow hover:bg-emerald-700">+ Add Real Prospect</button>
+                                                        </td>
+                                                    </tr>
+                                                )}
                                             </tbody>
                                         </table>
                                     </div>
@@ -649,6 +740,108 @@
                                     <div className="pt-4 border-t flex justify-end">
                                         <button onClick={() => showNotification('Settings saved successfully!', 'success')} className="bg-navy text-white font-bold px-6 py-3 rounded-xl text-sm shadow-md">Save Settings</button>
                                     </div>
+                                </div>
+                            </div>
+                        )}
+                        {/* ADD REAL PROSPECT MODAL */}
+                        {showAddModal && (
+                            <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+                                <div className="bg-white rounded-3xl max-w-lg w-full p-6 md:p-8 shadow-2xl space-y-5 animate-fade-in max-h-[90vh] overflow-y-auto">
+                                    <div className="flex justify-between items-center border-b pb-3">
+                                        <div>
+                                            <h3 className="text-xl font-black text-navy">Add Real Business Prospect</h3>
+                                            <p className="text-xs text-gray-500">Email deliverability (DNS / MX records) will be verified live on submission.</p>
+                                        </div>
+                                        <button onClick={() => setShowAddModal(false)} className="text-gray-400 hover:text-gray-700 text-xl font-bold">×</button>
+                                    </div>
+
+                                    <form onSubmit={handleAddProspect} className="space-y-4 text-xs font-medium">
+                                        <div>
+                                            <label className="block text-navy font-bold uppercase mb-1">Business Name *</label>
+                                            <input 
+                                                type="text" 
+                                                required
+                                                value={newProspect.business_name}
+                                                onChange={(e) => setNewProspect({ ...newProspect, business_name: e.target.value })}
+                                                placeholder="e.g. Apex Roofers LLC"
+                                                className="w-full px-4 py-2.5 bg-cream rounded-xl border text-sm focus:ring-2 focus:ring-navy"
+                                            />
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block text-navy font-bold uppercase mb-1">Contact Name</label>
+                                                <input 
+                                                    type="text" 
+                                                    value={newProspect.contact_name}
+                                                    onChange={(e) => setNewProspect({ ...newProspect, contact_name: e.target.value })}
+                                                    placeholder="e.g. Dave Miller"
+                                                    className="w-full px-4 py-2.5 bg-cream rounded-xl border text-sm"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-navy font-bold uppercase mb-1">Contact Email * (Real/Active)</label>
+                                                <input 
+                                                    type="email" 
+                                                    required
+                                                    value={newProspect.contact_email}
+                                                    onChange={(e) => setNewProspect({ ...newProspect, contact_email: e.target.value })}
+                                                    placeholder="dave@apexroofers.com"
+                                                    className="w-full px-4 py-2.5 bg-cream rounded-xl border text-sm focus:ring-2 focus:ring-navy"
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                            <div>
+                                                <label className="block text-navy font-bold uppercase mb-1">Category / Industry</label>
+                                                <input 
+                                                    type="text" 
+                                                    value={newProspect.business_category}
+                                                    onChange={(e) => setNewProspect({ ...newProspect, business_category: e.target.value })}
+                                                    placeholder="e.g. Roofing, Bakery, HVAC"
+                                                    className="w-full px-4 py-2.5 bg-cream rounded-xl border text-sm"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-navy font-bold uppercase mb-1">City / Region</label>
+                                                <input 
+                                                    type="text" 
+                                                    value={newProspect.city}
+                                                    onChange={(e) => setNewProspect({ ...newProspect, city: e.target.value })}
+                                                    placeholder="e.g. Denver, CO"
+                                                    className="w-full px-4 py-2.5 bg-cream rounded-xl border text-sm"
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-navy font-bold uppercase mb-1">Business Website (optional)</label>
+                                            <input 
+                                                type="url" 
+                                                value={newProspect.business_website}
+                                                onChange={(e) => setNewProspect({ ...newProspect, business_website: e.target.value })}
+                                                placeholder="https://apexroofers.com"
+                                                className="w-full px-4 py-2.5 bg-cream rounded-xl border text-sm"
+                                            />
+                                        </div>
+
+                                        <div className="flex items-center justify-end space-x-3 pt-3 border-t">
+                                            <button 
+                                                type="button" 
+                                                onClick={() => setShowAddModal(false)}
+                                                className="px-5 py-2.5 bg-gray-200 hover:bg-gray-300 text-gray-800 rounded-xl font-bold"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button 
+                                                type="submit" 
+                                                className="px-6 py-2.5 bg-navy hover:bg-navy/90 text-white rounded-xl font-bold shadow-md"
+                                            >
+                                                Verify & Save Prospect
+                                            </button>
+                                        </div>
+                                    </form>
                                 </div>
                             </div>
                         )}
