@@ -173,7 +173,7 @@
             const sendEmail = async (id) => {
                 setSendingId(id);
                 try {
-                    const res = await fetch(/api/prospects//send-email, { method: 'POST' });
+                    const res = await fetch(`/api/prospects/${id}/send-email`, { method: 'POST' });
                     const data = await res.json();
                     if (res.ok) {
                         showNotification(data.message || 'Email sent successfully!', 'success', 7000);
@@ -183,7 +183,7 @@
                     }
                     fetchData();
                 } catch (e) {
-                    showNotification('Send email failed — network error. Please try again.', 'error', 8000);
+                    showNotification('Send email failed - network error. Please try again.', 'error', 8000);
                 }
                 setSendingId(null);
             };
