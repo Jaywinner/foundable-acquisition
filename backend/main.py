@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks
+from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks, Header
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +10,9 @@ import os
 import base64
 import logging
 import threading
+import hashlib
+import hmac
+import secrets
 
 from database import (
     SessionLocal, init_db, User, UserSettings, Prospect,
@@ -87,6 +90,165 @@ def get_db():
     finally:
         db.close()
 
+# --- ACCOUNT AUTHENTICATION & SESSION HELPERS ---
+def _hash_password(password: str, salt: Optional[str] = None) -> str:
+    salt = salt or secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+    return f"{salt}${dk.hex()}"
+
+def _verify_password(password: str, stored_hash: Optional[str]) -> bool:
+    if not stored_hash or "$" not in stored_hash:
+        return False
+    salt, expected_hex = stored_hash.split("$", 1)
+    candidate = _hash_password(password, salt).split("$", 1)[1]
+    return hmac.compare_digest(candidate, expected_hex)
+
+def _issue_session(user: User, db: Session) -> str:
+    token = secrets.token_urlsafe(32)
+    user.session_token = token
+    user.session_expiry = datetime.utcnow() + timedelta(days=30)
+    db.commit()
+    return token
+
+def _serialize_user(user: User) -> dict:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "name": user.name,
+        "business_name": user.business_name or "Foundable By Jay",
+        "positioning_statement": user.positioning_statement or (
+            "I help small businesses get online the right way so people can find them and understand them."
+        ),
+    }
+
+def _get_user_settings(user: User, db: Session) -> UserSettings:
+    settings = db.query(UserSettings).filter(UserSettings.user_id == user.id).first()
+    if not settings:
+        orphan = db.query(UserSettings).filter(UserSettings.user_id == None).first()
+        if orphan and db.query(User).count() <= 1:
+            orphan.user_id = user.id
+            db.commit()
+            db.refresh(orphan)
+            return orphan
+        settings = UserSettings(
+            user_id=user.id,
+            autopilot_enabled=True,
+            research_enabled=True,
+            email_sending_enabled=True,
+            daily_research_budget=30,
+            daily_email_limit=10,
+            email_approval_mode="semi-automatic",
+            ai_model="gemini-3.5-flash-lite",
+            timezone="Africa/Lagos",
+            current_month_spend_usd=0.0,
+        )
+        db.add(settings)
+        db.commit()
+        db.refresh(settings)
+    return settings
+
+def _get_gmail_integration(user: User, db: Session) -> Optional[Integration]:
+    integ = db.query(Integration).filter(
+        Integration.service_name == "gmail",
+        Integration.user_id == user.id
+    ).first()
+    if not integ:
+        integ = db.query(Integration).filter(
+            Integration.service_name == "gmail",
+            Integration.user_id == None
+        ).first()
+    return integ
+
+def get_current_user(
+    authorization: Optional[str] = Header(None),
+    x_auth_token: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+) -> User:
+    token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    elif x_auth_token:
+        token = x_auth_token.strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
+    user = db.query(User).filter(User.session_token == token).first()
+    if not user or not user.session_expiry or user.session_expiry < datetime.utcnow():
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+    return user
+
+class SignUpPayload(BaseModel):
+    name: str
+    email: str
+    password: str
+    business_name: Optional[str] = "Foundable By Jay"
+
+class LoginPayload(BaseModel):
+    email: str
+    password: str
+
+@app.post("/api/auth/signup")
+def auth_signup(payload: SignUpPayload, db: Session = Depends(get_db)):
+    clean_email = payload.email.strip().lower()
+    validate_email_syntax(clean_email)
+    if len(payload.password or "") < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
+    if db.query(User).filter(User.email == clean_email).first():
+        raise HTTPException(status_code=400, detail="An account with this email already exists. Please sign in.")
+
+    is_first_user = db.query(User).count() == 0
+    user = User(
+        name=payload.name.strip() or "Jay",
+        email=clean_email,
+        business_name=(payload.business_name or "Foundable By Jay").strip(),
+        password_hash=_hash_password(payload.password),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    if is_first_user:
+        # Adopt any pre-existing settings & integrations so existing API key / Gmail config is preserved
+        for s in db.query(UserSettings).filter(UserSettings.user_id == None).all():
+            s.user_id = user.id
+        for ig in db.query(Integration).filter(Integration.user_id == None).all():
+            ig.user_id = user.id
+        db.commit()
+
+    _get_user_settings(user, db)
+    token = _issue_session(user, db)
+    return {
+        "status": "success",
+        "token": token,
+        "user": _serialize_user(user),
+        "message": "Account created! Your AI keys and settings will be saved for every future sign-in."
+    }
+
+@app.post("/api/auth/login")
+def auth_login(payload: LoginPayload, db: Session = Depends(get_db)):
+    clean_email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == clean_email).first()
+    if not user or not _verify_password(payload.password or "", user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    _get_user_settings(user, db)
+    token = _issue_session(user, db)
+    return {
+        "status": "success",
+        "token": token,
+        "user": _serialize_user(user),
+        "message": f"Welcome back, {user.name}!"
+    }
+
+@app.get("/api/auth/me")
+def auth_me(current_user: User = Depends(get_current_user)):
+    return {"authenticated": True, "user": _serialize_user(current_user)}
+
+@app.post("/api/auth/logout")
+def auth_logout(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    current_user.session_token = None
+    current_user.session_expiry = None
+    db.commit()
+    return {"status": "success", "message": "Signed out cleanly."}
+
 @app.on_event("startup")
 def startup_event():
     init_db()
@@ -140,9 +302,9 @@ def shutdown_event():
 
 # --- DASHBOARD & OVERVIEW (100% REAL CALCULATIONS) ---
 @app.get("/api/dashboard/stats")
-def get_dashboard_stats(db: Session = Depends(get_db)):
-    settings = db.query(UserSettings).first()
-    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db)
+def get_dashboard_stats(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    settings = _get_user_settings(current_user, db)
+    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db, user_id=current_user.id)
     total_prospects = db.query(Prospect).count()
     qualified = db.query(Prospect).filter(Prospect.lead_score >= 70).count()
     hot_leads = db.query(Prospect).filter(Prospect.lead_classification == "HOT").count()
@@ -187,7 +349,12 @@ class ProspectCreate(BaseModel):
     lead_score: Optional[int] = 85
 
 @app.get("/api/prospects")
-def get_prospects(classification: str = None, search: str = None, db: Session = Depends(get_db)):
+def get_prospects(
+    classification: str = None,
+    search: str = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     query = db.query(Prospect)
     if classification:
         query = query.filter(Prospect.lead_classification == classification)
@@ -201,7 +368,7 @@ def get_prospects(classification: str = None, search: str = None, db: Session = 
     return query.order_by(Prospect.discovery_date.desc()).all()
 
 @app.post("/api/prospects")
-def add_prospect(payload: ProspectCreate, db: Session = Depends(get_db)):
+def add_prospect(payload: ProspectCreate, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Add a real business prospect with live email deliverability validation."""
     clean_email = payload.contact_email.strip().lower()
     validate_email_address(clean_email)
@@ -210,14 +377,18 @@ def add_prospect(payload: ProspectCreate, db: Session = Depends(get_db)):
     if existing:
         raise HTTPException(status_code=400, detail=f"Prospect with email '{clean_email}' already exists.")
 
-    subject = payload.email_subject or f"Quick question regarding {payload.business_name}"
-    first_name = (payload.contact_name or "there").split()[0]
+    sender_name = (current_user.name.split()[0] if current_user.name else "Jay")
+    business_brand = current_user.business_name or "Foundable By Jay"
+    subject = payload.email_subject or f"Quick hello about {payload.business_name}'s website"
+    first_name = (payload.contact_name or "").strip().split()[0] if payload.contact_name else ""
+    greeting = f"Hey {first_name}," if first_name else f"Hey {payload.business_name.strip()} team!"
     draft = payload.email_draft or (
-        f"Hi {first_name},\n\n"
-        f"I came across {payload.business_name} and wanted to reach out directly.\n\n"
-        f"I help independent businesses upgrade their online presence and capture more local customers.\n\n"
-        f"If having a modern, high-converting website is something you're considering, I'd love to share a few tailored ideas.\n\n"
-        f"Best regards,\nJay\nFoundable By Jay"
+        f"{greeting}\n\n"
+        f"I came across {payload.business_name} and wanted to drop a quick, friendly hello.\n\n"
+        f"I help independent businesses get online the right way so customers can find them and actually enjoy using their site on mobile.\n\n"
+        f"If upgrading your site or adding simple online booking is ever on your radar, I'd love to share a couple quick ideas — zero pressure!\n\n"
+        f"P.S. Promise no scary tech jargon — I'm strictly allergic to the word 'synergy'. 😄\n\n"
+        f"Cheers,\n{sender_name}\n{business_brand}"
     )
 
     lead_score = payload.lead_score or 85
@@ -249,7 +420,7 @@ def add_prospect(payload: ProspectCreate, db: Session = Depends(get_db)):
     return {"status": "success", "message": f"Added real prospect: {prospect.business_name} ({prospect.contact_email})", "prospect": prospect}
 
 @app.delete("/api/prospects/{prospect_id}")
-def delete_prospect(prospect_id: int, db: Session = Depends(get_db)):
+def delete_prospect(prospect_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     prospect = db.query(Prospect).filter(Prospect.id == prospect_id).first()
     if not prospect:
         raise HTTPException(status_code=404, detail="Prospect not found")
@@ -259,14 +430,14 @@ def delete_prospect(prospect_id: int, db: Session = Depends(get_db)):
     return {"status": "success", "message": "Prospect removed."}
 
 @app.get("/api/prospects/{prospect_id}")
-def get_prospect(prospect_id: int, db: Session = Depends(get_db)):
+def get_prospect(prospect_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     prospect = db.query(Prospect).filter(Prospect.id == prospect_id).first()
     if not prospect:
         raise HTTPException(status_code=404, detail="Prospect not found")
     return prospect
 
 @app.post("/api/prospects/{prospect_id}/approve-email")
-def approve_email(prospect_id: int, db: Session = Depends(get_db)):
+def approve_email(prospect_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     prospect = db.query(Prospect).filter(Prospect.id == prospect_id).first()
     if not prospect:
         raise HTTPException(status_code=404, detail="Prospect not found")
@@ -275,7 +446,7 @@ def approve_email(prospect_id: int, db: Session = Depends(get_db)):
     return {"status": "success", "message": "Email draft approved for sending."}
 
 @app.post("/api/prospects/{prospect_id}/reject-email")
-def reject_email(prospect_id: int, db: Session = Depends(get_db)):
+def reject_email(prospect_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     prospect = db.query(Prospect).filter(Prospect.id == prospect_id).first()
     if not prospect:
         raise HTTPException(status_code=404, detail="Prospect not found")
@@ -283,9 +454,30 @@ def reject_email(prospect_id: int, db: Session = Depends(get_db)):
     db.commit()
     return {"status": "success", "message": "Email draft rejected."}
 
+@app.post("/api/prospects/{prospect_id}/rewrite-email")
+def rewrite_email(prospect_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prospect = db.query(Prospect).filter(Prospect.id == prospect_id).first()
+    if not prospect:
+        raise HTTPException(status_code=404, detail="Prospect not found")
+    res, err = GeminiResearchClient.rewrite_outreach_for_prospect(
+        prospect,
+        db_session=db,
+        user_id=current_user.id,
+        sender_name=current_user.name.split()[0] if current_user.name else "Jay",
+        business_brand=current_user.business_name or "Foundable By Jay",
+        positioning=current_user.positioning_statement or "I help small businesses get online the right way so people can find them and understand them.",
+    )
+    if err or not res:
+        raise HTTPException(status_code=400, detail=err or "Could not rewrite email with AI.")
+    prospect.email_subject = res["email_subject"]
+    prospect.email_draft = res["email_draft"]
+    db.commit()
+    db.refresh(prospect)
+    return {"status": "success", "message": "Email rewritten with fresh personality!", "prospect": prospect}
+
 # --- REAL EMAIL SENDING (NO SIMULATION) ---
 @app.post("/api/prospects/{prospect_id}/send-email")
-def send_email(prospect_id: int, db: Session = Depends(get_db)):
+def send_email(prospect_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     Sends a real outreach email to the verified business address via connected Gmail OAuth.
     Strictly verifies email deliverability and fails if Gmail is not connected.
@@ -301,8 +493,8 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
     validate_email_syntax(prospect.contact_email)
 
     # 2. Check for real live Gmail Integration
-    gmail = db.query(Integration).filter(Integration.service_name == "gmail", Integration.is_connected == True).first()
-    if not gmail or not gmail.access_token:
+    gmail = _get_gmail_integration(current_user, db)
+    if not gmail or not gmail.is_connected or not gmail.access_token:
         raise HTTPException(
             status_code=400,
             detail="Gmail account is not connected. Connect your real Gmail account under Settings before sending outreach."
@@ -408,20 +600,20 @@ def send_email(prospect_id: int, db: Session = Depends(get_db)):
 
 # --- REAL GMAIL OAUTH AUTHENTICATION ---
 @app.get("/api/auth/gmail/status")
-def gmail_status(db: Session = Depends(get_db)):
-    integration = db.query(Integration).filter(Integration.service_name == "gmail").first()
+def gmail_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    integration = _get_gmail_integration(current_user, db)
     if not integration or not integration.is_connected or not integration.access_token:
         return {"connected": False, "email": None}
     return {"connected": True, "email": integration.account_email}
 
 @app.get("/api/auth/gmail/test")
-def gmail_test(db: Session = Depends(get_db)):
+def gmail_test(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     Live-tests the Gmail connection by calling the Gmail profile API with the stored token.
     Returns whether the token is valid and the gmail.send scope is accessible.
     """
     import httpx
-    integration = db.query(Integration).filter(Integration.service_name == "gmail").first()
+    integration = _get_gmail_integration(current_user, db)
     if not integration or not integration.is_connected or not integration.access_token:
         return {
             "token_valid": False,
@@ -482,7 +674,7 @@ def gmail_test(db: Session = Depends(get_db)):
         }
 
 @app.get("/api/auth/gmail/connect")
-def gmail_connect():
+def gmail_connect(current_user: User = Depends(get_current_user)):
     client_id = os.environ.get("GMAIL_CLIENT_ID", "")
     if not client_id or "your_google" in client_id or client_id == "demo_client_id":
         raise HTTPException(
@@ -498,13 +690,14 @@ def gmail_connect():
         f"redirect_uri={redirect_uri}&"
         f"response_type=code&"
         f"scope={scope}&"
+        f"state=uid:{current_user.id}&"
         f"access_type=offline&"
         f"prompt=consent"
     )
     return {"auth_url": auth_url}
 
 @app.get("/api/auth/gmail/callback")
-def gmail_callback(code: str = None, error: str = None, db: Session = Depends(get_db)):
+def gmail_callback(code: str = None, error: str = None, state: str = None, db: Session = Depends(get_db)):
     if error or not code:
         raise HTTPException(status_code=400, detail=f"Google OAuth authorization denied: {error or 'No authorization code received'}")
 
@@ -539,10 +732,26 @@ def gmail_callback(code: str = None, error: str = None, db: Session = Depends(ge
     except Exception as e:
         logger.warning(f"Failed to fetch profile email: {e}")
 
-    integration = db.query(Integration).filter(Integration.service_name == "gmail").first()
+    target_uid = None
+    if state and state.startswith("uid:"):
+        try:
+            target_uid = int(state.split(":", 1)[1])
+        except ValueError:
+            target_uid = None
+
+    integration = None
+    if target_uid is not None:
+        integration = db.query(Integration).filter(
+            Integration.service_name == "gmail",
+            Integration.user_id == target_uid
+        ).first()
     if not integration:
-        integration = Integration(service_name="gmail")
+        integration = db.query(Integration).filter(Integration.service_name == "gmail").first()
+    if not integration:
+        integration = Integration(service_name="gmail", user_id=target_uid)
         db.add(integration)
+    elif target_uid is not None:
+        integration.user_id = target_uid
 
     integration.is_connected = True
     integration.access_token = access_token
@@ -554,17 +763,17 @@ def gmail_callback(code: str = None, error: str = None, db: Session = Depends(ge
 
     return RedirectResponse(url="/static/index.html?gmail_connected=true")
 
-def _run_discovery_background():
+def _run_discovery_background(user_id: Optional[int] = None):
     bg_db = SessionLocal()
     try:
-        AutopilotEngine.run_discovery_cycle(bg_db)
+        AutopilotEngine.run_discovery_cycle(bg_db, user_id=user_id)
     except Exception as e:
         logger.error(f"Background discovery failed: {e}")
     finally:
         bg_db.close()
 
 @app.post("/api/discovery/run")
-def trigger_discovery(db: Session = Depends(get_db)):
+def trigger_discovery(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     Starts Autonomous Lane 3 Buyer Discovery in the background using the configured Gemini AI.
     Frontend polls /api/discovery/status for live step-by-step progress.
@@ -577,14 +786,14 @@ def trigger_discovery(db: Session = Depends(get_db)):
             "message": "AI Discovery is already running. Tracking live progress..."
         }
 
-    key, model_name, _ = GeminiResearchClient.resolve_credentials(db)
+    key, model_name, _ = GeminiResearchClient.resolve_credentials(db, user_id=current_user.id)
     if not key:
         raise HTTPException(
             status_code=400,
             detail="Gemini API key is not configured. Open Settings & Setup -> AI Configuration to enter your API key and select a model."
         )
 
-    t = threading.Thread(target=_run_discovery_background, daemon=True)
+    t = threading.Thread(target=_run_discovery_background, args=(current_user.id,), daemon=True)
     t.start()
     return {
         "status": "started",
@@ -593,13 +802,13 @@ def trigger_discovery(db: Session = Depends(get_db)):
     }
 
 @app.get("/api/discovery/status")
-def discovery_status():
+def discovery_status(current_user: User = Depends(get_current_user)):
     """Returns real-time step-by-step progress of the AI Discovery engine."""
     return get_discovery_state()
 
 # --- AI & AUTOMATION SETTINGS ---
-def _serialize_settings(settings: UserSettings) -> dict:
-    return {
+def _serialize_settings(settings: UserSettings, user: Optional[User] = None) -> dict:
+    data = {
         "id": settings.id,
         "autopilot_enabled": settings.autopilot_enabled,
         "research_enabled": settings.research_enabled,
@@ -627,10 +836,16 @@ def _serialize_settings(settings: UserSettings) -> dict:
         "monthly_email_budget": settings.monthly_email_budget,
         "current_month_spend_usd": settings.current_month_spend_usd,
     }
+    if user:
+        data["business_name"] = user.business_name or "Foundable By Jay"
+        data["positioning_statement"] = user.positioning_statement or (
+            "I help small businesses get online the right way so people can find them and understand them."
+        )
+    return data
 
 @app.get("/api/settings/ai")
-def get_ai_settings(db: Session = Depends(get_db)):
-    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db)
+def get_ai_settings(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db, user_id=current_user.id)
     masked = ""
     if key:
         masked = f"{key[:6]}...{key[-4:]}" if len(key) > 10 else "Configured"
@@ -642,11 +857,8 @@ def get_ai_settings(db: Session = Depends(get_db)):
     }
 
 @app.post("/api/settings/ai")
-def save_ai_settings(payload: dict, db: Session = Depends(get_db)):
-    settings = db.query(UserSettings).first()
-    if not settings:
-        settings = UserSettings()
-        db.add(settings)
+def save_ai_settings(payload: dict, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    settings = _get_user_settings(current_user, db)
 
     raw_key = payload.get("api_key")
     if raw_key is not None:
@@ -662,7 +874,7 @@ def save_ai_settings(payload: dict, db: Session = Depends(get_db)):
 
     db.commit()
     db.refresh(settings)
-    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db)
+    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db, user_id=current_user.id)
     masked = f"{key[:6]}...{key[-4:]}" if key and len(key) > 10 else ("Configured" if key else "")
     return {
         "status": "success",
@@ -670,11 +882,11 @@ def save_ai_settings(payload: dict, db: Session = Depends(get_db)):
         "api_key_masked": masked,
         "key_source": key_source,
         "model": model_name,
-        "message": f"AI settings saved (Model: {model_name})."
+        "message": f"AI settings saved to your account (Model: {model_name})."
     }
 
 @app.post("/api/settings/ai/test")
-def test_ai_settings(payload: dict = None, db: Session = Depends(get_db)):
+def test_ai_settings(payload: dict = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     payload = payload or {}
     raw_key = payload.get("api_key")
     if raw_key and "..." in raw_key:
@@ -688,6 +900,7 @@ def test_ai_settings(payload: dict = None, db: Session = Depends(get_db)):
         db_session=db,
         use_search_grounding=False,
         expect_json=True,
+        user_id=current_user.id,
     )
     if res.get("success"):
         return {
@@ -702,34 +915,34 @@ def test_ai_settings(payload: dict = None, db: Session = Depends(get_db)):
     }
 
 @app.get("/api/settings")
-def get_settings(db: Session = Depends(get_db)):
-    settings = db.query(UserSettings).first()
-    if not settings:
-        settings = UserSettings()
-        db.add(settings)
-        db.commit()
-        db.refresh(settings)
-    return _serialize_settings(settings)
+def get_settings(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    settings = _get_user_settings(current_user, db)
+    return _serialize_settings(settings, current_user)
 
 @app.patch("/api/settings")
-def update_settings(payload: dict, db: Session = Depends(get_db)):
-    settings = db.query(UserSettings).first()
-    if not settings:
-        settings = UserSettings()
-        db.add(settings)
+def update_settings(payload: dict, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    settings = _get_user_settings(current_user, db)
+
+    if "business_name" in payload and payload["business_name"] is not None:
+        current_user.business_name = str(payload["business_name"]).strip()
+    if "positioning_statement" in payload and payload["positioning_statement"] is not None:
+        current_user.positioning_statement = str(payload["positioning_statement"]).strip()
 
     for key, value in payload.items():
+        if key in ("business_name", "positioning_statement", "user_id", "id"):
+            continue
         if key == "ai_api_key" and value and "..." in str(value):
             continue
         if hasattr(settings, key):
             setattr(settings, key, value)
     db.commit()
     db.refresh(settings)
-    return {"status": "success", "settings": _serialize_settings(settings)}
+    db.refresh(current_user)
+    return {"status": "success", "settings": _serialize_settings(settings, current_user)}
 
 @app.post("/api/automation/emergency-stop")
-def emergency_stop(db: Session = Depends(get_db)):
-    settings = db.query(UserSettings).first()
+def emergency_stop(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    settings = _get_user_settings(current_user, db)
     if settings:
         settings.emergency_stop = True
         settings.autopilot_enabled = False
@@ -738,14 +951,14 @@ def emergency_stop(db: Session = Depends(get_db)):
     db.add(AutomationLog(
         task_name="Emergency Stop",
         status="warning",
-        details="Emergency Stop triggered by user. All automation halted."
+        details=f"Emergency Stop triggered by {current_user.email}. All automation halted."
     ))
     db.commit()
     return {"status": "success", "message": "Emergency stop activated. All automation paused."}
 
 @app.post("/api/automation/resume")
-def resume_automation(db: Session = Depends(get_db)):
-    settings = db.query(UserSettings).first()
+def resume_automation(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    settings = _get_user_settings(current_user, db)
     if settings:
         settings.emergency_stop = False
         settings.autopilot_enabled = True
@@ -753,14 +966,14 @@ def resume_automation(db: Session = Depends(get_db)):
     db.add(AutomationLog(
         task_name="Resume Automation",
         status="success",
-        details="Automation resumed by user."
+        details=f"Automation resumed by {current_user.email}."
     ))
     db.commit()
     return {"status": "success", "message": "Automation resumed successfully."}
 
 # --- ANALYTICS & REPORTS (REAL DATA ONLY) ---
 @app.get("/api/analytics")
-def get_analytics(db: Session = Depends(get_db)):
+def get_analytics(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     total = db.query(Prospect).count()
     qualified = db.query(Prospect).filter(Prospect.lead_score >= 70).count()
     contacted = db.query(Prospect).filter(Prospect.email_status == "sent").count()
@@ -779,7 +992,7 @@ def get_analytics(db: Session = Depends(get_db)):
     }
 
 @app.get("/api/reports/daily")
-def get_daily_report(db: Session = Depends(get_db)):
+def get_daily_report(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     today_str = datetime.utcnow().strftime("%Y-%m-%d")
     report = db.query(DailyReportRecord).filter(DailyReportRecord.report_date == today_str).first()
     total = db.query(Prospect).count()

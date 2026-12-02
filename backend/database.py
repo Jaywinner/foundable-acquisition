@@ -1,13 +1,15 @@
-from sqlalchemy import create_engine, text, Column, Integer, String, Float, Text, Boolean, DateTime, ForeignKey, JSON
+from sqlalchemy import create_engine, text, inspect, Column, Integer, String, Float, Text, Boolean, DateTime, ForeignKey, JSON
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from datetime import datetime
+import os
 
-SQLALCHEMY_DATABASE_URL = "sqlite:///./foundable_autopilot.db"
+SQLALCHEMY_DATABASE_URL = os.environ.get("DATABASE_URL") or "sqlite:///./foundable_autopilot.db"
+if SQLALCHEMY_DATABASE_URL.startswith("postgres://"):
+    SQLALCHEMY_DATABASE_URL = SQLALCHEMY_DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
-)
+connect_args = {"check_same_thread": False} if SQLALCHEMY_DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args=connect_args)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -17,6 +19,13 @@ class User(Base):
     email = Column(String, unique=True, index=True)
     name = Column(String)
     business_name = Column(String, default="Foundable By Jay")
+    positioning_statement = Column(
+        String,
+        default="I help small businesses get online the right way so people can find them and understand them."
+    )
+    password_hash = Column(String, nullable=True)
+    session_token = Column(String, unique=True, index=True, nullable=True)
+    session_expiry = Column(DateTime, nullable=True)
     services = Column(JSON, default=[
         "Professional business website design and development",
         "Mobile-friendly website redesigns",
@@ -31,6 +40,7 @@ class User(Base):
 class UserSettings(Base):
     __tablename__ = "user_settings"
     id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     autopilot_enabled = Column(Boolean, default=False)
     research_enabled = Column(Boolean, default=True)
     email_sending_enabled = Column(Boolean, default=False)
@@ -117,7 +127,8 @@ class OutreachMessage(Base):
 class Integration(Base):
     __tablename__ = "integrations"
     id = Column(Integer, primary_key=True, index=True)
-    service_name = Column(String, unique=True, index=True) # e.g. "gmail"
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    service_name = Column(String, index=True) # e.g. "gmail"
     access_token = Column(Text, nullable=True)
     refresh_token = Column(Text, nullable=True)
     token_expiry = Column(DateTime, nullable=True)
@@ -171,13 +182,32 @@ class DailyReportRecord(Base):
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+    migrations = {
+        "users": {
+            "positioning_statement": "VARCHAR",
+            "password_hash": "VARCHAR",
+            "session_token": "VARCHAR",
+            "session_expiry": "DATETIME",
+        },
+        "user_settings": {
+            "user_id": "INTEGER",
+            "ai_api_key": "VARCHAR",
+        },
+        "integrations": {
+            "user_id": "INTEGER",
+        },
+    }
     try:
+        insp = inspect(engine)
         with engine.connect() as conn:
-            res = conn.execute(text("PRAGMA table_info(user_settings)"))
-            cols = [row[1] for row in res.fetchall()]
-            if "ai_api_key" not in cols:
-                conn.execute(text("ALTER TABLE user_settings ADD COLUMN ai_api_key VARCHAR"))
-                conn.commit()
+            for table, cols_to_add in migrations.items():
+                if not insp.has_table(table):
+                    continue
+                existing = {c["name"] for c in insp.get_columns(table)}
+                for col_name, col_type in cols_to_add.items():
+                    if col_name not in existing:
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
+            conn.commit()
     except Exception:
         pass
 

@@ -283,7 +283,12 @@ class GeminiResearchClient:
     """
 
     @staticmethod
-    def resolve_credentials(db_session=None, api_key: Optional[str] = None, model: Optional[str] = None) -> Tuple[Optional[str], str, str]:
+    def resolve_credentials(
+        db_session=None,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        user_id: Optional[int] = None,
+    ) -> Tuple[Optional[str], str, str]:
         """Returns (api_key, model_name, key_source)."""
         from database import UserSettings, Integration
 
@@ -294,7 +299,11 @@ class GeminiResearchClient:
 
         if db_session:
             try:
-                settings = db_session.query(UserSettings).first()
+                settings = None
+                if user_id is not None:
+                    settings = db_session.query(UserSettings).filter(UserSettings.user_id == user_id).first()
+                if not settings:
+                    settings = db_session.query(UserSettings).first()
                 if settings:
                     if not final_key and settings.ai_api_key and settings.ai_api_key.strip():
                         final_key = settings.ai_api_key.strip()
@@ -305,7 +314,8 @@ class GeminiResearchClient:
                             final_model = settings.ai_model.strip()
 
                 if not final_key:
-                    integration = db_session.query(Integration).filter(Integration.service_name == "gemini").first()
+                    iq = db_session.query(Integration).filter(Integration.service_name == "gemini")
+                    integration = (iq.filter(Integration.user_id == user_id).first() if user_id is not None else None) or iq.first()
                     if integration and integration.access_token:
                         final_key = integration.access_token.strip()
                         key_source = "integration"
@@ -331,8 +341,9 @@ class GeminiResearchClient:
         db_session=None,
         use_search_grounding: bool = False,
         expect_json: bool = True,
+        user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        key, model_name, _ = GeminiResearchClient.resolve_credentials(db_session, api_key, model)
+        key, model_name, _ = GeminiResearchClient.resolve_credentials(db_session, api_key, model, user_id=user_id)
         if not key:
             return {
                 "success": False,
@@ -485,6 +496,7 @@ class GeminiResearchClient:
         exclude_names: Optional[set] = None,
         rejected_feedback: Optional[List[str]] = None,
         target_industries: Optional[List[str]] = None,
+        user_id: Optional[int] = None,
     ) -> Tuple[List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
         """
         Uses Gemini (with Google Search grounding if available on the key) to identify
@@ -544,6 +556,7 @@ class GeminiResearchClient:
             db_session=db_session,
             use_search_grounding=True,
             expect_json=True,
+            user_id=user_id,
         )
         meta = {
             "model_used": res.get("model_used"),
@@ -572,14 +585,18 @@ class GeminiResearchClient:
         site_audit: Dict[str, Any],
         email_status_msg: str,
         db_session=None,
+        user_id: Optional[int] = None,
+        sender_name: str = "Jay",
+        business_brand: str = "Foundable By Jay",
+        positioning: str = "I help small businesses get online the right way so people can find them and understand them.",
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """
-        Uses Gemini to verify qualification gates and write a tailored, human email
-        grounded strictly in the verified live HTTP website audit results.
+        Uses Gemini to verify qualification gates and write a warm, friendly, personality-filled 1-to-1 email
+        grounded strictly in verified live website facts — ending with a light joke or smile-worthy note.
         """
         prompt = (
-            "You are the Fact-Check & Outreach Strategist for Foundable By Jay.\n"
-            "Positioning: 'I help small businesses get online the right way so people can find them and understand them.'\n\n"
+            f"You are the Fact-Check & Friendly Outreach Writer for {business_brand} (written in {sender_name}'s voice).\n"
+            f"Positioning: '{positioning}'\n\n"
             "VERIFIED LIVE FACTS FOR THIS BUSINESS (DO NOT INVENT ANYTHING BEYOND THESE FACTS):\n"
             f"- Business Name: {candidate.get('business_name')}\n"
             f"- Contact Name: {candidate.get('contact_name') or 'Owner'}\n"
@@ -593,20 +610,22 @@ class GeminiResearchClient:
             f"- Observed Technical Findings: {', '.join(site_audit.get('findings', [])) or 'Standard site review'}\n"
             f"- Email Verification: {email_status_msg}\n"
             f"- Initial Opportunity Note: {candidate.get('problem_description')}\n\n"
-            "Write a short, respectful, natural 1-to-1 outreach email from Jay at Foundable By Jay that references "
-            "ONLY real verified observations from above (e.g., mobile layout/viewport check, speed, SSL, booking/clarity opportunity), "
-            "plus a concise recommended project scope, the exact verified_business_name matching the Page Title / website, and an honest lead_score (65-95).\n"
-            "Rules for the email_draft:\n"
-            "- Only address a person by first name if Contact Name is a real person's name (otherwise say 'Hi there' or 'Hi [Business] team').\n"
-            "- End cleanly with 'Best regards,\\nJay\\nFoundable By Jay' (do NOT put the prospect's URL in your signature).\n"
+            "TONE & PERSONALITY INSTRUCTIONS (VERY IMPORTANT):\n"
+            "1. Sound like a genuinely friendly, warm, real human — NOT a stiff corporate sales bot. Skip boring openers like 'I hope this email finds you well'.\n"
+            "2. Reference ONLY real verified observations from above (e.g., mobile layout/viewport check, page load speed, SSL, or clear quote/booking opportunity) in plain everyday words.\n"
+            "3. Keep it concise, helpful, zero-pressure, and upbeat.\n"
+            "4. END WITH A SMILE: Wrap up with a warm, fun, lighthearted P.S. or closing line — include a clever, friendly, wholesome joke or playful one-liner related to their business/industry or website life that genuinely makes the reader smile (nothing cheesy, sarcastic, or unprofessional).\n"
+            "5. Address a person by first name ONLY if Contact Name is a real person's name (otherwise say 'Hi there!' or 'Hey [Business] team,').\n"
+            f"6. Sign off cleanly with:\nCheers,\n{sender_name}\n{business_brand}\n(Do NOT put the prospect's URL in your signature.)\n\n"
             "Return ONLY a strict JSON object with keys:\n"
-            "verified_business_name (str), lead_score (int), project_scope (str), opportunity_analysis (str), email_subject (str), email_draft (str)"
+            "verified_business_name (str), lead_score (int, 65-95), project_scope (str), opportunity_analysis (str), email_subject (str), email_draft (str)"
         )
         res = GeminiResearchClient.call_gemini(
             prompt,
             db_session=db_session,
             use_search_grounding=False,
             expect_json=True,
+            user_id=user_id,
         )
         if not res.get("success"):
             return None, res.get("error")
@@ -617,6 +636,49 @@ class GeminiResearchClient:
         except Exception as e:
             return None, str(e)
         return None, "Unexpected outreach format from AI."
+
+    @staticmethod
+    def rewrite_outreach_for_prospect(
+        prospect,
+        db_session=None,
+        user_id: Optional[int] = None,
+        sender_name: str = "Jay",
+        business_brand: str = "Foundable By Jay",
+        positioning: str = "I help small businesses get online the right way so people can find them and understand them.",
+    ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+        """Regenerates a fresh, warm, friendly email with personality and a smile-worthy joke for an existing prospect."""
+        prompt = (
+            f"Rewrite the outreach email from {sender_name} at {business_brand} for this verified small business prospect.\n"
+            f"Positioning: '{positioning}'\n\n"
+            f"- Business: {prospect.business_name}\n"
+            f"- Contact: {prospect.contact_name or 'Team'}\n"
+            f"- Category: {prospect.business_category}\n"
+            f"- Location: {prospect.city}, {prospect.country}\n"
+            f"- Website: {prospect.business_website}\n"
+            f"- Verified Findings / Opportunity: {prospect.opportunity_analysis or prospect.recommended_service}\n\n"
+            "Make it warm, conversational, zero-pressure, and memorable — give it real human personality and end with a fun, lighthearted, wholesome joke or playful P.S. tailored to their line of work so the reader finishes smiling!\n"
+            f"Sign off with:\nCheers,\n{sender_name}\n{business_brand}\n\n"
+            "Return ONLY a strict JSON object with keys: email_subject (str), email_draft (str)"
+        )
+        res = GeminiResearchClient.call_gemini(
+            prompt,
+            db_session=db_session,
+            use_search_grounding=False,
+            expect_json=True,
+            user_id=user_id,
+        )
+        if not res.get("success"):
+            return None, res.get("error")
+        try:
+            data = _extract_json_from_text(res.get("text", ""))
+            if isinstance(data, dict) and data.get("email_draft"):
+                return {
+                    "email_subject": data.get("email_subject") or prospect.email_subject,
+                    "email_draft": data.get("email_draft"),
+                }, None
+        except Exception as e:
+            return None, str(e)
+        return None, "Unexpected response format from AI."
 
 
 class LiveVerifier:
@@ -837,7 +899,7 @@ class AutopilotEngine:
             return False, f"DNS / MX check failed: {str(e)}"
 
     @staticmethod
-    def run_discovery_cycle(db_session, user_prompt: Optional[str] = None) -> Dict[str, Any]:
+    def run_discovery_cycle(db_session, user_prompt: Optional[str] = None, user_id: Optional[int] = None) -> Dict[str, Any]:
         """
         Full Autonomous Lane 3 Execution with Live AI Research & Real Verification:
         1. Validates user's Gemini API key & chosen model
@@ -847,10 +909,25 @@ class AutopilotEngine:
         5. Runs second-pass Gemini fact-check & personalized outreach drafting on verified findings
         6. Stores verified prospects, queries, logs, and Section 23 Report
         """
-        from database import Prospect, DailyReportRecord, AutomationLog, SearchQueryRecord, UserSettings
+        from database import Prospect, DailyReportRecord, AutomationLog, SearchQueryRecord, UserSettings, User
 
-        settings = db_session.query(UserSettings).first()
-        key, model_name, key_source = GeminiResearchClient.resolve_credentials(db_session)
+        settings = (
+            db_session.query(UserSettings).filter(UserSettings.user_id == user_id).first()
+            if user_id is not None else None
+        ) or db_session.query(UserSettings).first()
+        user_obj = (
+            db_session.query(User).filter(User.id == user_id).first()
+            if user_id is not None else db_session.query(User).first()
+        )
+        sender_name = (user_obj.name.split()[0] if user_obj and user_obj.name else "Jay")
+        business_brand = (user_obj.business_name if user_obj and user_obj.business_name else "Foundable By Jay")
+        positioning = (
+            user_obj.positioning_statement
+            if user_obj and user_obj.positioning_statement
+            else "I help small businesses get online the right way so people can find them and understand them."
+        )
+
+        key, model_name, key_source = GeminiResearchClient.resolve_credentials(db_session, user_id=user_id)
         _reset_discovery_state(model_used=model_name)
 
         _log_step(
@@ -920,6 +997,7 @@ class AutopilotEngine:
                 exclude_names=known_names,
                 rejected_feedback=rejected_notes if attempt > 0 else None,
                 target_industries=target_industries,
+                user_id=user_id,
             )
             ai_meta = meta
             grounding_label = "Google Search Grounding" if meta.get("grounding_used") else "Gemini AI + Live HTTP Verification"
@@ -1074,7 +1152,14 @@ class AutopilotEngine:
             verified_src_url = item["verified_source_url"]
 
             draft_res, draft_err = GeminiResearchClient.draft_audited_outreach(
-                c, site_audit, item["mx_reason"], db_session=db_session
+                c,
+                site_audit,
+                item["mx_reason"],
+                db_session=db_session,
+                user_id=user_id,
+                sender_name=sender_name,
+                business_brand=business_brand,
+                positioning=positioning,
             )
 
             if draft_res:
@@ -1090,14 +1175,15 @@ class AutopilotEngine:
                 score = int(c.get("lead_score") or 85)
                 scope = c.get("project_scope") or "Mobile-first website modernisation"
                 analysis = "; ".join(site_audit["findings"])
-                email_subject = f"Quick observation on {b_name}'s website"
+                email_subject = f"Quick hello about {b_name}'s website"
                 email_draft = (
-                    f"Hi {c.get('contact_name') or 'there'},\n\n"
-                    f"I came across {b_name} ({verified_site}) while reviewing local businesses in {c.get('city')}.\n\n"
-                    f"A quick technical check showed: {analysis}. "
-                    f"I help small businesses get online the right way so people can find them and understand them cleanly on any device.\n\n"
-                    f"Would you be open to a quick 2-minute breakdown of what could be improved?\n\n"
-                    f"Best regards,\nJay\nFoundable By Jay"
+                    f"Hey {b_name} team!\n\n"
+                    f"I came across {b_name} ({verified_site}) while looking up awesome independent businesses in {c.get('city')}.\n\n"
+                    f"I peeked under the hood of your site and spotted something worth sharing: {analysis}. "
+                    f"{positioning}\n\n"
+                    f"Want me to send over a quick 2-minute breakdown of a few easy wins?\n\n"
+                    f"P.S. Promise I won't send any scary marketing jargon — just plain English and maybe one bad website pun.\n\n"
+                    f"Cheers,\n{sender_name}\n{business_brand}"
                 )
 
             if b_name.lower() in known_names:

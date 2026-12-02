@@ -38,10 +38,19 @@
         const { useState, useEffect } = React;
 
         function App() {
+            const [authToken, setAuthToken] = useState(localStorage.getItem('foundable_auth_token') || '');
+            const [currentUser, setCurrentUser] = useState(null);
+            const [authChecked, setAuthChecked] = useState(false);
+            const [authMode, setAuthMode] = useState('login');
+            const [authForm, setAuthForm] = useState({ name: '', business_name: 'Foundable By Jay', email: '', password: '' });
+            const [authError, setAuthError] = useState('');
+            const [authSubmitting, setAuthSubmitting] = useState(false);
+
             const [activeTab, setActiveTab] = useState('dashboard');
             const [stats, setStats] = useState(null);
             const [prospects, setProspects] = useState([]);
             const [settings, setSettings] = useState(null);
+            const [profileForm, setProfileForm] = useState({ business_name: 'Foundable By Jay', positioning_statement: 'I help small businesses get online the right way so people can find them and understand them.' });
             const [analytics, setAnalytics] = useState(null);
             const [report, setReport] = useState(null);
             const [selectedProspect, setSelectedProspect] = useState(null);
@@ -56,6 +65,7 @@
             const [discoveryState, setDiscoveryState] = useState({ running: false, current_step: 'Idle', progress_pct: 0, model_used: null, grounding_mode: null, error: null, steps: [], last_result: null });
             const [loading, setLoading] = useState(false);
             const [sendingId, setSendingId] = useState(null);
+            const [rewritingId, setRewritingId] = useState(null);
             const [notification, setNotification] = useState(null);
             const [showAddModal, setShowAddModal] = useState(false);
             const [showReportModal, setShowReportModal] = useState(false);
@@ -82,41 +92,26 @@
                 'gemini-pro-latest',
             ];
 
-            const fetchData = async () => {
-                try {
-                    const statsRes = await fetch('/api/dashboard/stats');
-                    setStats(await statsRes.json());
-
-                    const prospRes = await fetch('/api/prospects');
-                    setProspects(await prospRes.json());
-
-                    const setRes = await fetch('/api/settings');
-                    setSettings(await setRes.json());
-
-                    const anRes = await fetch('/api/analytics');
-                    setAnalytics(await anRes.json());
-
-                    const repRes = await fetch('/api/reports/daily');
-                    setReport(await repRes.json());
-
-                    const gmailRes = await fetch('/api/auth/gmail/status');
-                    setGmailStatus(await gmailRes.json());
-
-                    const aiRes = await fetch('/api/settings/ai');
-                    const aiData = await aiRes.json();
-                    setAiSettings(aiData);
-
-                    const discRes = await fetch('/api/discovery/status');
-                    const discData = await discRes.json();
-                    setDiscoveryState(discData);
-                } catch (err) {
-                    console.error("Failed to fetch data:", err);
+            const apiFetch = async (url, options = {}) => {
+                const tok = localStorage.getItem('foundable_auth_token') || authToken;
+                const headers = { ...(options.headers || {}) };
+                if (tok) {
+                    headers['Authorization'] = `Bearer ${tok}`;
                 }
+                const res = await fetch(url, { ...options, headers });
+                if (res.status === 401 && !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/signup')) {
+                    localStorage.removeItem('foundable_auth_token');
+                    setAuthToken('');
+                    setCurrentUser(null);
+                }
+                return res;
             };
 
-            useEffect(() => {
-                fetchData().then(() => {});
-                fetch('/api/settings/ai').then(r => r.json()).then(aiData => {
+            const loadInitialAiSettings = async () => {
+                try {
+                    const r = await apiFetch('/api/settings/ai');
+                    if (!r.ok) return;
+                    const aiData = await r.json();
                     setAiSettings(aiData);
                     if (aiData.model) {
                         if (CURATED_MODELS.includes(aiData.model)) {
@@ -129,9 +124,76 @@
                     if (aiData.api_key_masked) {
                         setAiApiKeyInput(aiData.api_key_masked);
                     }
-                }).catch(() => {});
+                } catch (e) {}
+            };
 
-                // Check URL params for gmail_connected
+            const fetchData = async () => {
+                const tok = localStorage.getItem('foundable_auth_token') || authToken;
+                if (!tok) return;
+                try {
+                    const statsRes = await apiFetch('/api/dashboard/stats');
+                    if (!statsRes.ok) return;
+                    setStats(await statsRes.json());
+
+                    const prospRes = await apiFetch('/api/prospects');
+                    if (prospRes.ok) setProspects(await prospRes.json());
+
+                    const setRes = await apiFetch('/api/settings');
+                    if (setRes.ok) {
+                        const sData = await setRes.json();
+                        setSettings(sData);
+                        if (sData.business_name || sData.positioning_statement) {
+                            setProfileForm(prev => ({
+                                business_name: sData.business_name || prev.business_name,
+                                positioning_statement: sData.positioning_statement || prev.positioning_statement,
+                            }));
+                        }
+                    }
+
+                    const anRes = await apiFetch('/api/analytics');
+                    if (anRes.ok) setAnalytics(await anRes.json());
+
+                    const repRes = await apiFetch('/api/reports/daily');
+                    if (repRes.ok) setReport(await repRes.json());
+
+                    const gmailRes = await apiFetch('/api/auth/gmail/status');
+                    if (gmailRes.ok) setGmailStatus(await gmailRes.json());
+
+                    const aiRes = await apiFetch('/api/settings/ai');
+                    if (aiRes.ok) setAiSettings(await aiRes.json());
+
+                    const discRes = await apiFetch('/api/discovery/status');
+                    if (discRes.ok) setDiscoveryState(await discRes.json());
+                } catch (err) {
+                    console.error("Failed to fetch data:", err);
+                }
+            };
+
+            useEffect(() => {
+                const verifySession = async () => {
+                    const tok = localStorage.getItem('foundable_auth_token');
+                    if (!tok) {
+                        setAuthChecked(true);
+                        return;
+                    }
+                    try {
+                        const res = await fetch('/api/auth/me', { headers: { 'Authorization': `Bearer ${tok}` } });
+                        if (res.ok) {
+                            const data = await res.json();
+                            setCurrentUser(data.user);
+                            setAuthToken(tok);
+                            await fetchData();
+                            await loadInitialAiSettings();
+                        } else {
+                            localStorage.removeItem('foundable_auth_token');
+                            setAuthToken('');
+                            setCurrentUser(null);
+                        }
+                    } catch (e) {}
+                    setAuthChecked(true);
+                };
+                verifySession();
+
                 const urlParams = new URLSearchParams(window.location.search);
                 if (urlParams.get('gmail_connected') === 'true') {
                     showNotification('Gmail successfully connected live via OAuth!', 'success');
@@ -140,11 +202,57 @@
                 return () => clearInterval(interval);
             }, []);
 
+            const handleAuthSubmit = async (e) => {
+                e.preventDefault();
+                setAuthError('');
+                setAuthSubmitting(true);
+                try {
+                    const endpoint = authMode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
+                    const body = authMode === 'signup'
+                        ? authForm
+                        : { email: authForm.email, password: authForm.password };
+                    const res = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) {
+                        setAuthError(data.detail || 'Authentication failed.');
+                        setAuthSubmitting(false);
+                        return;
+                    }
+                    localStorage.setItem('foundable_auth_token', data.token);
+                    setAuthToken(data.token);
+                    setCurrentUser(data.user);
+                    setAuthSubmitting(false);
+                    await fetchData();
+                    await loadInitialAiSettings();
+                    showNotification(data.message || 'Signed in!', 'success', 6000);
+                } catch (err) {
+                    setAuthError('Could not reach server. Please try again.');
+                    setAuthSubmitting(false);
+                }
+            };
+
+            const handleLogout = async () => {
+                try {
+                    await apiFetch('/api/auth/logout', { method: 'POST' });
+                } catch (e) {}
+                localStorage.removeItem('foundable_auth_token');
+                setAuthToken('');
+                setCurrentUser(null);
+                setStats(null);
+                setProspects([]);
+                setAiApiKeyInput('');
+            };
+
             useEffect(() => {
-                if (!discoveryState || !discoveryState.running) return;
+                if (!discoveryState || !discoveryState.running || !currentUser) return;
                 const poll = setInterval(async () => {
                     try {
-                        const res = await fetch('/api/discovery/status');
+                        const res = await apiFetch('/api/discovery/status');
+                        if (!res.ok) return;
                         const data = await res.json();
                         setDiscoveryState(data);
                         if (!data.running) {
@@ -162,7 +270,7 @@
                     }
                 }, 1000);
                 return () => clearInterval(poll);
-            }, [discoveryState && discoveryState.running]);
+            }, [discoveryState && discoveryState.running, currentUser]);
 
             const getSelectedModelName = () => {
                 return aiModelInput === '__custom__' ? (aiCustomModel || 'gemini-3.5-flash-lite').trim() : aiModelInput;
@@ -171,7 +279,7 @@
             const saveAiSettings = async () => {
                 setAiSaving(true);
                 try {
-                    const res = await fetch('/api/settings/ai', {
+                    const res = await apiFetch('/api/settings/ai', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -194,11 +302,29 @@
                 setAiSaving(false);
             };
 
+            const saveGeneralSettings = async () => {
+                try {
+                    const res = await apiFetch('/api/settings', {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(profileForm),
+                    });
+                    if (res.ok) {
+                        showNotification('Business profile & settings saved to your account!', 'success', 6000);
+                        fetchData();
+                    } else {
+                        showNotification('Failed to save settings.', 'error', 6000);
+                    }
+                } catch (e) {
+                    showNotification('Network error saving settings.', 'error', 6000);
+                }
+            };
+
             const testAiConnection = async () => {
                 setAiTesting(true);
                 showNotification('Testing Gemini AI connection...', 'info', 3000);
                 try {
-                    const res = await fetch('/api/settings/ai/test', {
+                    const res = await apiFetch('/api/settings/ai/test', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -220,7 +346,7 @@
 
             const connectGmail = async () => {
                 try {
-                    const res = await fetch('/api/auth/gmail/connect');
+                    const res = await apiFetch('/api/auth/gmail/connect');
                     const data = await res.json();
                     if (!res.ok) {
                         alert(data.detail || 'Google OAuth Client ID is not configured on Render. Please add GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in your Render Environment Variables.');
@@ -237,7 +363,7 @@
             const testGmailConnection = async () => {
                 showNotification('Testing Gmail connection...', 'info', 3000);
                 try {
-                    const res = await fetch('/api/auth/gmail/test');
+                    const res = await apiFetch('/api/auth/gmail/test');
                     const data = await res.json();
                     if (data.token_valid) {
                         showNotification(`Gmail OK: ${data.detail}`, 'success', 8000);
@@ -252,7 +378,7 @@
             const triggerDiscovery = async () => {
                 setLoading(true);
                 try {
-                    const res = await fetch('/api/discovery/run', { method: 'POST' });
+                    const res = await apiFetch('/api/discovery/run', { method: 'POST' });
                     const data = await res.json();
                     if (!res.ok) {
                         showNotification(data.detail || 'AI Discovery could not start.', 'error', 10000);
@@ -281,7 +407,7 @@
 
             const emergencyStop = async () => {
                 try {
-                    const res = await fetch('/api/automation/emergency-stop', { method: 'POST' });
+                    const res = await apiFetch('/api/automation/emergency-stop', { method: 'POST' });
                     const data = await res.json();
                     showNotification(data.message, 'warning');
                     fetchData();
@@ -292,7 +418,7 @@
 
             const resumeAutopilot = async () => {
                 try {
-                    const res = await fetch('/api/automation/resume', { method: 'POST' });
+                    const res = await apiFetch('/api/automation/resume', { method: 'POST' });
                     const data = await res.json();
                     showNotification(data.message, 'success');
                     fetchData();
@@ -302,15 +428,32 @@
             };
 
             const approveEmail = async (id) => {
-                await fetch(`/api/prospects/${id}/approve-email`, { method: 'POST' });
+                await apiFetch(`/api/prospects/${id}/approve-email`, { method: 'POST' });
                 showNotification('Email approved!', 'success');
                 fetchData();
+            };
+
+            const rewriteEmail = async (id) => {
+                setRewritingId(id);
+                try {
+                    const res = await apiFetch(`/api/prospects/${id}/rewrite-email`, { method: 'POST' });
+                    const data = await res.json();
+                    if (res.ok) {
+                        showNotification(data.message || 'Email rewritten with fresh personality!', 'success', 6000);
+                        fetchData();
+                    } else {
+                        showNotification(data.detail || 'Could not rewrite email.', 'error', 8000);
+                    }
+                } catch (e) {
+                    showNotification('Network error while rewriting email.', 'error', 6000);
+                }
+                setRewritingId(null);
             };
 
             const sendEmail = async (id) => {
                 setSendingId(id);
                 try {
-                    const res = await fetch(`/api/prospects/${id}/send-email`, { method: 'POST' });
+                    const res = await apiFetch(`/api/prospects/${id}/send-email`, { method: 'POST' });
                     const data = await res.json();
                     if (res.ok) {
                         showNotification(data.message || 'Email sent successfully!', 'success', 7000);
@@ -326,7 +469,7 @@
             };
 
             const rejectEmail = async (id) => {
-                await fetch(`/api/prospects/${id}/reject-email`, { method: 'POST' });
+                await apiFetch(`/api/prospects/${id}/reject-email`, { method: 'POST' });
                 showNotification('Email draft rejected.', 'info');
                 fetchData();
             };
@@ -338,7 +481,7 @@
                     return;
                 }
                 try {
-                    const res = await fetch('/api/prospects', {
+                    const res = await apiFetch('/api/prospects', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(newProspect)
@@ -368,7 +511,7 @@
             const deleteProspect = async (id, name) => {
                 if (!confirm(`Delete prospect "${name}"?`)) return;
                 try {
-                    const res = await fetch(`/api/prospects/${id}`, { method: 'DELETE' });
+                    const res = await apiFetch(`/api/prospects/${id}`, { method: 'DELETE' });
                     const data = await res.json();
                     showNotification(data.message || 'Prospect removed.', 'info');
                     fetchData();
@@ -381,6 +524,118 @@
                 setNotification({ msg, type });
                 setTimeout(() => setNotification(null), duration);
             };
+
+            if (!authChecked) {
+                return (
+                    <div className="min-h-screen flex items-center justify-center bg-cream p-6">
+                        <div className="bg-white px-8 py-6 rounded-2xl shadow-lg text-center space-y-2">
+                            <div className="w-12 h-12 bg-gold rounded-xl flex items-center justify-center font-black text-navy text-2xl mx-auto">F</div>
+                            <p className="text-sm font-bold text-navy">Loading your Foundable workspace...</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (!currentUser) {
+                return (
+                    <div className="min-h-screen flex items-center justify-center bg-cream p-4">
+                        <div className="bg-white rounded-3xl shadow-2xl border border-gray-200 max-w-md w-full p-8 space-y-6">
+                            <div className="flex items-center space-x-3">
+                                <div className="w-12 h-12 bg-gold rounded-xl flex items-center justify-center font-black text-navy text-2xl shadow">F</div>
+                                <div>
+                                    <h1 className="font-black text-xl text-navy">Foundable By Jay</h1>
+                                    <p className="text-xs font-semibold text-teal uppercase tracking-wider">Autonomous Acquisition Engine</p>
+                                </div>
+                            </div>
+
+                            <div className="flex bg-cream p-1 rounded-xl">
+                                <button
+                                    type="button"
+                                    onClick={() => { setAuthMode('login'); setAuthError(''); }}
+                                    className={`flex-1 py-2 rounded-lg text-xs font-bold transition ${authMode === 'login' ? 'bg-navy text-white shadow' : 'text-gray-600'}`}
+                                >
+                                    Sign In
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => { setAuthMode('signup'); setAuthError(''); }}
+                                    className={`flex-1 py-2 rounded-lg text-xs font-bold transition ${authMode === 'signup' ? 'bg-navy text-white shadow' : 'text-gray-600'}`}
+                                >
+                                    Create Account
+                                </button>
+                            </div>
+
+                            <p className="text-xs text-gray-600 bg-cream p-3 rounded-xl">
+                                Your saved Gemini API key, AI model choice, Gmail connection, and business settings stay linked to your account across sessions.
+                            </p>
+
+                            {authError && (
+                                <div className="bg-red-50 border border-red-200 text-red-700 text-xs font-medium p-3 rounded-xl">
+                                    {authError}
+                                </div>
+                            )}
+
+                            <form onSubmit={handleAuthSubmit} className="space-y-4">
+                                {authMode === 'signup' && (
+                                    <>
+                                        <div>
+                                            <label className="block text-xs font-bold text-navy uppercase mb-1">Your Name</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                value={authForm.name}
+                                                onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })}
+                                                placeholder="e.g. Jay"
+                                                className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-bold text-navy uppercase mb-1">Business Name</label>
+                                            <input
+                                                type="text"
+                                                value={authForm.business_name}
+                                                onChange={(e) => setAuthForm({ ...authForm, business_name: e.target.value })}
+                                                placeholder="Foundable By Jay"
+                                                className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border"
+                                            />
+                                        </div>
+                                    </>
+                                )}
+                                <div>
+                                    <label className="block text-xs font-bold text-navy uppercase mb-1">Email Address</label>
+                                    <input
+                                        type="email"
+                                        required
+                                        value={authForm.email}
+                                        onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+                                        placeholder="you@domain.com"
+                                        className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-navy uppercase mb-1">Password</label>
+                                    <input
+                                        type="password"
+                                        required
+                                        minLength="6"
+                                        value={authForm.password}
+                                        onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                                        placeholder="At least 6 characters"
+                                        className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border"
+                                    />
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={authSubmitting}
+                                    className="w-full bg-navy hover:bg-navy/90 text-white font-bold py-3 rounded-xl text-sm shadow-lg transition"
+                                >
+                                    {authSubmitting ? 'Please wait...' : (authMode === 'signup' ? 'Create Account & Continue' : 'Sign In to Dashboard')}
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                );
+            }
 
             return (
                 <div className="min-h-screen flex flex-col pb-20 md:pb-0 md:flex-row">
@@ -421,8 +676,15 @@
                             ))}
                         </nav>
 
-                        {/* Emergency Stop Button */}
-                        <div className="pt-4 border-t border-white/10 mt-auto">
+                        {/* Signed-in Account + Emergency Stop */}
+                        <div className="pt-4 border-t border-white/10 mt-auto space-y-3">
+                            <div className="bg-white/10 rounded-xl p-3 flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                    <p className="text-xs font-bold text-white truncate">{currentUser.name}</p>
+                                    <p className="text-[11px] text-gray-300 truncate">{currentUser.email}</p>
+                                </div>
+                                <button onClick={handleLogout} className="text-[11px] font-bold text-gold hover:underline shrink-0">Sign Out</button>
+                            </div>
                             {stats?.emergency_stop ? (
                                 <button onClick={resumeAutopilot} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-4 rounded-xl text-sm transition shadow-lg flex items-center justify-center space-x-2">
                                     <span>Resume Autopilot</span>
@@ -441,7 +703,7 @@
                             { id: 'dashboard', label: 'Home', icon: '🏠' },
                             { id: 'prospects', label: 'Leads', icon: '👥' },
                             { id: 'queue', label: 'Queue', icon: '✉️' },
-                            { id: 'inbox', label: 'Inbox', icon: '📥' },
+                            { id: 'settings', label: 'Settings', icon: '🔑' },
                             { id: 'automation', label: 'Auto', icon: '⚙️' },
                         ].map(item => (
                             <button
@@ -506,6 +768,12 @@
                                 }`}>
                                     {stats?.autopilot_status ? 'Autopilot Active' : 'Autopilot Paused'}
                                 </div>
+                                <button
+                                    onClick={handleLogout}
+                                    className="md:hidden px-3 py-1.5 rounded-full text-xs font-bold bg-gray-200 text-navy hover:bg-gray-300"
+                                >
+                                    Sign Out
+                                </button>
                             </div>
                         </header>
 
@@ -815,10 +1083,11 @@
                                                 <pre className="text-xs font-sans text-gray-800 whitespace-pre-wrap leading-relaxed">{p.email_draft}</pre>
                                             </div>
 
-                                            <div className="flex items-center space-x-3 pt-2">
+                                            <div className="flex flex-wrap items-center gap-2 pt-2">
                                                 {p.email_status === 'pending_approval' && (
                                                     <button onClick={() => approveEmail(p.id)} className="bg-gold hover:bg-gold/90 text-navy font-bold px-4 py-2 rounded-xl text-xs">Approve Draft</button>
                                                 )}
+                                                <button onClick={() => rewriteEmail(p.id)} disabled={rewritingId === p.id} className="bg-navy/10 hover:bg-navy/20 text-navy font-bold px-4 py-2 rounded-xl text-xs transition">{rewritingId === p.id ? 'Rewriting...' : '✨ Rewrite with Friendly AI'}</button>
                                                 <button onClick={() => sendEmail(p.id)} disabled={sendingId === p.id} className={`font-bold px-4 py-2 rounded-xl text-xs text-white transition ${sendingId === p.id ? 'bg-emerald-400 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-700'}`}>{sendingId === p.id ? '⏳ Sending...' : 'Send Email Now'}</button>
                                                 <button onClick={() => rejectEmail(p.id)} className="bg-gray-200 hover:bg-gray-300 text-gray-700 font-bold px-4 py-2 rounded-xl text-xs">Reject</button>
                                             </div>
@@ -952,12 +1221,22 @@
                                     <div className="space-y-4">
                                         <div>
                                             <label className="block text-xs font-bold text-navy uppercase mb-1">Business Name</label>
-                                            <input type="text" defaultValue="Foundable By Jay" className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border" />
+                                            <input
+                                                type="text"
+                                                value={profileForm.business_name}
+                                                onChange={(e) => setProfileForm({ ...profileForm, business_name: e.target.value })}
+                                                className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border"
+                                            />
                                         </div>
 
                                         <div>
                                             <label className="block text-xs font-bold text-navy uppercase mb-1">Core Positioning Statement</label>
-                                            <textarea rows="3" defaultValue="I help small businesses get online the right way so people can find them and understand them." className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border"></textarea>
+                                            <textarea
+                                                rows="3"
+                                                value={profileForm.positioning_statement}
+                                                onChange={(e) => setProfileForm({ ...profileForm, positioning_statement: e.target.value })}
+                                                className="w-full px-4 py-2.5 bg-cream rounded-xl text-sm border"
+                                            ></textarea>
                                         </div>
 
                                         {/* Google Gemini AI Configuration Card */}
@@ -1092,7 +1371,7 @@
                                     </div>
 
                                     <div className="pt-4 border-t flex justify-end">
-                                        <button onClick={() => showNotification('Settings saved successfully!', 'success')} className="bg-navy text-white font-bold px-6 py-3 rounded-xl text-sm shadow-md">Save Settings</button>
+                                        <button onClick={saveGeneralSettings} className="bg-navy text-white font-bold px-6 py-3 rounded-xl text-sm shadow-md">Save Settings</button>
                                     </div>
                                 </div>
                             </div>
