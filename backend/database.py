@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, Float, Text, Boolean, DateTime, ForeignKey, JSON
+from sqlalchemy import create_engine, text, Column, Integer, String, Float, Text, Boolean, DateTime, ForeignKey, JSON
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from datetime import datetime
@@ -58,7 +58,8 @@ class UserSettings(Base):
     followup_timing_days = Column(Integer, default=4)
     second_followup_days = Column(Integer, default=7)
     max_followups = Column(Integer, default=2)
-    ai_model = Column(String, default="gpt-4o")
+    ai_model = Column(String, default="gemini-3.5-flash-lite")
+    ai_api_key = Column(String, nullable=True)
     monthly_ai_budget_usd = Column(Float, default=50.0)
     monthly_email_budget = Column(Integer, default=500)
     current_month_spend_usd = Column(Float, default=2.45)
@@ -170,6 +171,15 @@ class DailyReportRecord(Base):
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+    try:
+        with engine.connect() as conn:
+            res = conn.execute(text("PRAGMA table_info(user_settings)"))
+            cols = [row[1] for row in res.fetchall()]
+            if "ai_api_key" not in cols:
+                conn.execute(text("ALTER TABLE user_settings ADD COLUMN ai_api_key VARCHAR"))
+                conn.commit()
+    except Exception:
+        pass
 
 if __name__ == "__main__":
     init_db()

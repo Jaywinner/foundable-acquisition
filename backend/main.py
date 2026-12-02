@@ -9,13 +9,14 @@ from typing import Optional
 import os
 import base64
 import logging
+import threading
 
 from database import (
     SessionLocal, init_db, User, UserSettings, Prospect,
     OutreachMessage, SuppressionEntry, SearchQueryRecord,
     AutomationLog, DailyReportRecord, Integration
 )
-from agents import AutopilotEngine
+from agents import AutopilotEngine, GeminiResearchClient, get_discovery_state
 from scheduler import start_scheduler, shutdown_scheduler
 
 # Configure logging
@@ -91,19 +92,43 @@ def startup_event():
     init_db()
     db = SessionLocal()
     try:
-        # Initialize default user settings if none exist (zero defaults, no fake seeding)
-        if not db.query(UserSettings).first():
-            db.add(UserSettings(
+        # Initialize default user settings if none exist (zero fake seeding)
+        settings = db.query(UserSettings).first()
+        if not settings:
+            settings = UserSettings(
                 autopilot_enabled=True,
                 research_enabled=True,
                 email_sending_enabled=True,
                 daily_research_budget=30,
                 daily_email_limit=10,
                 email_approval_mode="semi-automatic",
+                ai_model="gemini-3.5-flash-lite",
                 timezone="Africa/Lagos",
                 current_month_spend_usd=0.0
-            ))
+            )
+            db.add(settings)
             db.commit()
+        elif not settings.ai_model or settings.ai_model.lower().startswith("gpt"):
+            settings.ai_model = "gemini-3.5-flash-lite"
+            db.commit()
+
+        # Purge any legacy simulated/fake prospect records from earlier builds
+        legacy_fake_names = [
+            "Lone Star Botanical", "Lone Star Botanicals",
+            "Rocky Mountain Paws", "Cotswold Heritage Timber",
+            "Green Mountain Artisan Candles",
+        ]
+        for p in db.query(Prospect).all():
+            bname = (p.business_name or "").strip()
+            cemail = (p.contact_email or "").lower()
+            vstat = (p.verification_status or "").lower()
+            if (
+                any(fake.lower() in bname.lower() for fake in legacy_fake_names)
+                or cemail.endswith(("@example.com", "@test.com", "@placeholder.com"))
+                or "simulation" in vstat
+            ):
+                db.delete(p)
+        db.commit()
     finally:
         db.close()
 
@@ -117,6 +142,7 @@ def shutdown_event():
 @app.get("/api/dashboard/stats")
 def get_dashboard_stats(db: Session = Depends(get_db)):
     settings = db.query(UserSettings).first()
+    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db)
     total_prospects = db.query(Prospect).count()
     qualified = db.query(Prospect).filter(Prospect.lead_score >= 70).count()
     hot_leads = db.query(Prospect).filter(Prospect.lead_classification == "HOT").count()
@@ -132,6 +158,9 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
         "autopilot_status": settings.autopilot_enabled if settings else False,
         "emergency_stop": settings.emergency_stop if settings else False,
         "email_approval_mode": settings.email_approval_mode if settings else "semi-automatic",
+        "ai_model": model_name,
+        "ai_key_configured": bool(key),
+        "ai_key_source": key_source,
         "total_prospects": total_prospects,
         "qualified_prospects": qualified,
         "hot_leads": hot_leads,
@@ -525,22 +554,153 @@ def gmail_callback(code: str = None, error: str = None, db: Session = Depends(ge
 
     return RedirectResponse(url="/static/index.html?gmail_connected=true")
 
+def _run_discovery_background():
+    bg_db = SessionLocal()
+    try:
+        AutopilotEngine.run_discovery_cycle(bg_db)
+    except Exception as e:
+        logger.error(f"Background discovery failed: {e}")
+    finally:
+        bg_db.close()
+
 @app.post("/api/discovery/run")
 def trigger_discovery(db: Session = Depends(get_db)):
     """
-    Executes Autonomous Lane 3: LabNaturals-Style Buyer Discovery.
-    Searches priority community sources, verifies genuine buying intent, and creates the Lane 3 Report.
+    Starts Autonomous Lane 3 Buyer Discovery in the background using the configured Gemini AI.
+    Frontend polls /api/discovery/status for live step-by-step progress.
     """
-    result = AutopilotEngine.run_discovery_cycle(db)
+    state = get_discovery_state()
+    if state.get("running"):
+        return {
+            "status": "running",
+            "model_used": state.get("model_used"),
+            "message": "AI Discovery is already running. Tracking live progress..."
+        }
+
+    key, model_name, _ = GeminiResearchClient.resolve_credentials(db)
+    if not key:
+        raise HTTPException(
+            status_code=400,
+            detail="Gemini API key is not configured. Open Settings & Setup -> AI Configuration to enter your API key and select a model."
+        )
+
+    t = threading.Thread(target=_run_discovery_background, daemon=True)
+    t.start()
     return {
-        "status": "success",
-        "discovered_count": result.get("qualified_count", 0),
-        "watchlist_count": result.get("watchlist_count", 0),
-        "report_markdown": result.get("report_markdown", ""),
-        "message": result.get("message", "Autonomous Lane 3 Discovery completed.")
+        "status": "started",
+        "model_used": model_name,
+        "message": f"Started live AI Discovery using {model_name}..."
     }
 
-# --- AUTOMATION & SETTINGS ---
+@app.get("/api/discovery/status")
+def discovery_status():
+    """Returns real-time step-by-step progress of the AI Discovery engine."""
+    return get_discovery_state()
+
+# --- AI & AUTOMATION SETTINGS ---
+def _serialize_settings(settings: UserSettings) -> dict:
+    return {
+        "id": settings.id,
+        "autopilot_enabled": settings.autopilot_enabled,
+        "research_enabled": settings.research_enabled,
+        "email_sending_enabled": settings.email_sending_enabled,
+        "followup_enabled": settings.followup_enabled,
+        "inbox_monitoring_enabled": settings.inbox_monitoring_enabled,
+        "emergency_stop": settings.emergency_stop,
+        "daily_research_budget": settings.daily_research_budget,
+        "daily_email_limit": settings.daily_email_limit,
+        "max_new_contacts_per_day": settings.max_new_contacts_per_day,
+        "max_followups_per_day": settings.max_followups_per_day,
+        "min_lead_score": settings.min_lead_score,
+        "min_source_confidence": settings.min_source_confidence,
+        "target_countries": settings.target_countries,
+        "target_industries": settings.target_industries,
+        "excluded_industries": settings.excluded_industries,
+        "timezone": settings.timezone,
+        "email_approval_mode": settings.email_approval_mode,
+        "followup_timing_days": settings.followup_timing_days,
+        "second_followup_days": settings.second_followup_days,
+        "max_followups": settings.max_followups,
+        "ai_model": settings.ai_model,
+        "ai_key_configured": bool(settings.ai_api_key and settings.ai_api_key.strip()),
+        "monthly_ai_budget_usd": settings.monthly_ai_budget_usd,
+        "monthly_email_budget": settings.monthly_email_budget,
+        "current_month_spend_usd": settings.current_month_spend_usd,
+    }
+
+@app.get("/api/settings/ai")
+def get_ai_settings(db: Session = Depends(get_db)):
+    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db)
+    masked = ""
+    if key:
+        masked = f"{key[:6]}...{key[-4:]}" if len(key) > 10 else "Configured"
+    return {
+        "key_configured": bool(key),
+        "api_key_masked": masked,
+        "key_source": key_source,
+        "model": model_name,
+    }
+
+@app.post("/api/settings/ai")
+def save_ai_settings(payload: dict, db: Session = Depends(get_db)):
+    settings = db.query(UserSettings).first()
+    if not settings:
+        settings = UserSettings()
+        db.add(settings)
+
+    raw_key = payload.get("api_key")
+    if raw_key is not None:
+        cleaned = raw_key.strip()
+        if cleaned == "":
+            settings.ai_api_key = None
+        elif "..." not in cleaned:
+            settings.ai_api_key = cleaned
+
+    raw_model = payload.get("model")
+    if raw_model and raw_model.strip():
+        settings.ai_model = raw_model.strip()
+
+    db.commit()
+    db.refresh(settings)
+    key, model_name, key_source = GeminiResearchClient.resolve_credentials(db)
+    masked = f"{key[:6]}...{key[-4:]}" if key and len(key) > 10 else ("Configured" if key else "")
+    return {
+        "status": "success",
+        "key_configured": bool(key),
+        "api_key_masked": masked,
+        "key_source": key_source,
+        "model": model_name,
+        "message": f"AI settings saved (Model: {model_name})."
+    }
+
+@app.post("/api/settings/ai/test")
+def test_ai_settings(payload: dict = None, db: Session = Depends(get_db)):
+    payload = payload or {}
+    raw_key = payload.get("api_key")
+    if raw_key and "..." in raw_key:
+        raw_key = None
+    raw_model = payload.get("model")
+
+    res = GeminiResearchClient.call_gemini(
+        'Reply strictly with JSON: {"status": "ok"}',
+        api_key=raw_key,
+        model=raw_model,
+        db_session=db,
+        use_search_grounding=False,
+        expect_json=True,
+    )
+    if res.get("success"):
+        return {
+            "success": True,
+            "model_used": res.get("model_used"),
+            "detail": f"Connected cleanly to {res.get('model_used')}!"
+        }
+    return {
+        "success": False,
+        "model_used": raw_model,
+        "detail": res.get("error", "Failed to connect to Gemini API.")
+    }
+
 @app.get("/api/settings")
 def get_settings(db: Session = Depends(get_db)):
     settings = db.query(UserSettings).first()
@@ -549,7 +709,7 @@ def get_settings(db: Session = Depends(get_db)):
         db.add(settings)
         db.commit()
         db.refresh(settings)
-    return settings
+    return _serialize_settings(settings)
 
 @app.patch("/api/settings")
 def update_settings(payload: dict, db: Session = Depends(get_db)):
@@ -559,10 +719,13 @@ def update_settings(payload: dict, db: Session = Depends(get_db)):
         db.add(settings)
 
     for key, value in payload.items():
+        if key == "ai_api_key" and value and "..." in str(value):
+            continue
         if hasattr(settings, key):
             setattr(settings, key, value)
     db.commit()
-    return {"status": "success", "settings": settings}
+    db.refresh(settings)
+    return {"status": "success", "settings": _serialize_settings(settings)}
 
 @app.post("/api/automation/emergency-stop")
 def emergency_stop(db: Session = Depends(get_db)):
