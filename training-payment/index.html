@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Foundable Training — ₦1,000 Enrollment &amp; Paystack Checkout</title>
+  <meta name="description" content="Enroll in the Foundable Practical Training session for ₦1,000. Instant Paystack checkout and step-by-step Paystack integration guide.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">F</span>
+        <span class="brand-name">Foundable Training</span>
+      </div>
+      <nav aria-label="Primary navigation">
+        <ul class="nav-list">
+          <li><a href="#checkout">Enroll (₦1,000)</a></li>
+          <li><a href="#paystack-guide">Connect Paystack</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section id="checkout" class="hero-section" aria-labelledby="page-title">
+      <div class="container checkout-grid">
+        <!-- Left Column: Training Details -->
+        <div class="training-info">
+          <p class="eyebrow">Single-Session Intensive</p>
+          <h1 id="page-title">Master Client Acquisition &amp; Automation</h1>
+          <p class="lead">
+            A focused, practical training session covering prospect discovery, personalized outreach workflows, and repeatable deal-closing systems.
+          </p>
+
+          <div class="price-banner" aria-label="Training fee">
+            <div>
+              <span class="price-label">One-time training fee</span>
+              <div class="price-value">₦1,000 <span class="price-currency">NGN</span></div>
+            </div>
+            <span class="badge-instant">Instant Access</span>
+          </div>
+
+          <h2 class="section-subtitle">What’s included</h2>
+          <ul class="benefits-list">
+            <li>
+              <span class="check-icon" aria-hidden="true">✓</span>
+              <span>Live 90-minute hands-on training &amp; walkthrough</span>
+            </li>
+            <li>
+              <span class="check-icon" aria-hidden="true">✓</span>
+              <span>Downloadable outreach templates &amp; checklist</span>
+            </li>
+            <li>
+              <span class="check-icon" aria-hidden="true">✓</span>
+              <span>Full session replay &amp; Q&amp;A notes sent to your email</span>
+            </li>
+          </ul>
+
+          <div class="trust-note">
+            <span aria-hidden="true">🔒</span>
+            <span>Secured by <strong>Paystack</strong> — pay with Card, Bank Transfer, USSD, or Apple Pay.</span>
+          </div>
+        </div>
+
+        <!-- Right Column: Single-Page Payment Card -->
+        <div class="checkout-card" id="checkout-card">
+          <div id="form-view">
+            <div class="card-header">
+              <h2>Complete Your Enrollment</h2>
+              <p>Enter your details below to pay <strong>₦1,000</strong> via Paystack.</p>
+            </div>
+
+            <!-- Optional Live Key Quick-Connect Bar -->
+            <details class="key-drawer">
+              <summary>Paystack Key Status: <span id="key-status-badge" class="status-pill status-demo">Demo Mode</span></summary>
+              <div class="key-drawer-body">
+                <p class="hint">
+                  Paste your Paystack <strong>Public Key</strong> (<code>pk_test_...</code> or <code>pk_live_...</code>) to test live Paystack checkout right here, or edit <code>PAYSTACK_CONFIG.publicKey</code> in <code>app.js</code>.
+                </p>
+                <div class="inline-key-row">
+                  <label for="paystack-key-input" class="visually-hidden">Paystack Public Key</label>
+                  <input
+                    type="text"
+                    id="paystack-key-input"
+                    placeholder="pk_test_xxxxxxxxxxxxxxxxxxxx"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  >
+                  <button type="button" id="save-key-btn" class="btn-secondary">Apply Key</button>
+                </div>
+                <div id="key-feedback" class="key-feedback" role="status" aria-live="polite"></div>
+              </div>
+            </details>
+
+            <form id="payment-form" novalidate aria-labelledby="form-heading">
+              <h3 id="form-heading" class="visually-hidden">Training Payment Form</h3>
+
+              <div class="field">
+                <label for="full-name">Full Name <span aria-hidden="true">*</span></label>
+                <input
+                  type="text"
+                  id="full-name"
+                  name="full_name"
+                  autocomplete="name"
+                  required
+                  minlength="2"
+                  placeholder="e.g. Chinedu Okafor"
+                  enterkeyhint="next"
+                  data-error="full-name-error"
+                >
+                <div id="full-name-error" class="error-msg">
+                  <span role="img" aria-label="Error">❌</span> Please enter your full name (at least 2 characters).
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="email">Email Address <span aria-hidden="true">*</span></label>
+                <span id="email-hint" class="hint">Receipt &amp; training link will be sent here (e.g. you@example.com).</span>
+                <input
+                  type="email"
+                  id="email"
+                  name="email"
+                  inputmode="email"
+                  autocomplete="email"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  required
+                  placeholder="you@example.com"
+                  enterkeyhint="next"
+                  aria-describedby="email-hint"
+                  data-error="email-error"
+                >
+                <div id="email-error" class="error-msg">
+                  <span role="img" aria-label="Error">❌</span> Enter an email address in the format you@example.com.
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="phone">Phone Number <span aria-hidden="true">*</span></label>
+                <span id="phone-hint" class="hint">Include country or local code (e.g. +234 801 234 5678).</span>
+                <input
+                  type="tel"
+                  id="phone"
+                  name="phone"
+                  inputmode="tel"
+                  autocomplete="tel"
+                  required
+                  minlength="7"
+                  placeholder="+234 801 234 5678"
+                  enterkeyhint="done"
+                  aria-describedby="phone-hint"
+                  data-error="phone-error"
+                >
+                <div id="phone-error" class="error-msg">
+                  <span role="img" aria-label="Error">❌</span> Please enter a valid phone number.
+                </div>
+              </div>
+
+              <div class="order-summary" aria-label="Order summary">
+                <div class="summary-row">
+                  <span>Foundable Practical Training</span>
+                  <span>₦1,000.00</span>
+                </div>
+                <div class="summary-row summary-total">
+                  <span>Total Due</span>
+                  <span>₦1,000.00</span>
+                </div>
+              </div>
+
+              <button type="submit" id="pay-button" class="btn-primary">
+                Pay ₦1,000 with Paystack
+              </button>
+
+              <p id="form-status" class="form-status" role="status" aria-live="polite"></p>
+            </form>
+          </div>
+
+          <!-- Success Receipt View -->
+          <div id="receipt-view" class="receipt-view" hidden tabindex="-1" aria-labelledby="receipt-title">
+            <div class="receipt-icon" aria-hidden="true">✓</div>
+            <h2 id="receipt-title">Payment Confirmed!</h2>
+            <p class="receipt-subtitle">You’re enrolled in the Foundable Practical Training.</p>
+
+            <dl class="receipt-details">
+              <div>
+                <dt>Amount Paid</dt>
+                <dd id="receipt-amount">₦1,000.00 NGN</dd>
+              </div>
+              <div>
+                <dt>Reference</dt>
+                <dd><code id="receipt-ref">—</code></dd>
+              </div>
+              <div>
+                <dt>Attendee</dt>
+                <dd id="receipt-name">—</dd>
+              </div>
+              <div>
+                <dt>Email</dt>
+                <dd id="receipt-email">—</dd>
+              </div>
+              <div>
+                <dt>Mode</dt>
+                <dd id="receipt-mode">—</dd>
+              </div>
+            </dl>
+
+            <div class="receipt-actions">
+              <button type="button" id="print-receipt-btn" class="btn-secondary">Print Receipt</button>
+              <button type="button" id="reset-form-btn" class="btn-primary">Enroll Another Person</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- How to Connect with Paystack Section -->
+    <section id="paystack-guide" class="guide-section" aria-labelledby="guide-title">
+      <div class="container">
+        <div class="guide-header">
+          <p class="eyebrow">Developer &amp; Owner Setup</p>
+          <h2 id="guide-title">How to Connect This Page with Paystack</h2>
+          <p>Follow these 4 steps to switch from Demo Mode to live ₦1,000 Paystack payments.</p>
+        </div>
+
+        <ol class="steps-grid">
+          <li class="step-card">
+            <span class="step-number" aria-hidden="true">1</span>
+            <h3>Get Your Paystack API Keys</h3>
+            <p>
+              Log in to your <a href="https://dashboard.paystack.com" target="_blank" rel="noopener noreferrer">Paystack Dashboard</a>, go to <strong>Settings → API Keys &amp; Webhooks</strong>, and copy your <strong>Public Key</strong> (starts with <code>pk_test_</code> for testing or <code>pk_live_</code> for production).
+            </p>
+          </li>
+
+          <li class="step-card">
+            <span class="step-number" aria-hidden="true">2</span>
+            <h3>Add Your Public Key</h3>
+            <p>
+              Open <code>training-payment/app.js</code> and replace <code>pk_test_YOUR_PUBLIC_KEY_HERE</code> with your key (or paste it into the <strong>Paystack Key Status</strong> drawer above to test immediately).
+            </p>
+          </li>
+
+          <li class="step-card">
+            <span class="step-number" aria-hidden="true">3</span>
+            <h3>Amount in Kobo (1,000 × 100)</h3>
+            <p>
+              Paystack expects amounts in the smallest currency unit. For <strong>₦1,000</strong>, the page automatically sends <code>100000</code> kobo with <code>currency: "NGN"</code>.
+            </p>
+          </li>
+
+          <li class="step-card">
+            <span class="step-number" aria-hidden="true">4</span>
+            <h3>Verify on Your Backend (Recommended)</h3>
+            <p>
+              For production security, verify the returned <code>reference</code> from your server using your <strong>Secret Key</strong> (<code>sk_live_...</code>) before granting access.
+            </p>
+          </li>
+        </ol>
+
+        <div class="code-examples">
+          <figure class="code-card">
+            <figcaption id="frontend-config-caption">
+              <span>1. Frontend config in <code>training-payment/app.js</code></span>
+              <button type="button" class="btn-copy" data-copy-target="frontend-code">Copy</button>
+            </figcaption>
+            <pre role="region" aria-labelledby="frontend-config-caption" tabindex="0"><code id="frontend-code">const PAYSTACK_CONFIG = {
+  publicKey: "pk_test_YOUR_PUBLIC_KEY_HERE", // Replace with your Paystack Public Key
+  amountNaira: 1000,                        // ₦1,000 (converted to 100000 kobo)
+  currency: "NGN",
+  trainingTitle: "Foundable Practical Training"
+};</code></pre>
+          </figure>
+
+          <figure class="code-card">
+            <figcaption id="backend-verify-caption">
+              <span>2. Optional Server-Side Verification (cURL / FastAPI)</span>
+              <button type="button" class="btn-copy" data-copy-target="backend-code">Copy</button>
+            </figcaption>
+            <pre role="region" aria-labelledby="backend-verify-caption" tabindex="0"><code id="backend-code">curl https://api.paystack.co/transaction/verify/YOUR_REFERENCE \
+  -H "Authorization: Bearer sk_test_YOUR_SECRET_KEY"</code></pre>
+          </figure>
+        </div>
+
+        <p class="test-card-tip">
+          <strong>Paystack Test Card:</strong> In Test Mode, use card <code>4084 0841 1111 1111</code>, any future expiry, and any 3-digit CVV to simulate a successful ₦1,000 payment.
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>Foundable Training &middot; Single-Page Paystack Checkout</p>
+      <p>Need help? See <code>PAYSTACK_SETUP.md</code> in this folder.</p>
+    </div>
+  </footer>
+
+  <!-- Paystack Inline JS SDK -->
+  <script src="https://js.paystack.co/v1/inline.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
