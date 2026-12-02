@@ -170,8 +170,19 @@
             };
 
             useEffect(() => {
+                const urlParams = new URLSearchParams(window.location.search);
+                const urlAuthToken = urlParams.get('auth_token');
+                const gmailJustConnected = urlParams.get('gmail_connected') === 'true';
+
+                if (urlAuthToken) {
+                    localStorage.setItem('foundable_auth_token', urlAuthToken);
+                    window.history.replaceState({}, document.title, window.location.pathname);
+                } else if (gmailJustConnected) {
+                    window.history.replaceState({}, document.title, window.location.pathname);
+                }
+
                 const verifySession = async () => {
-                    const tok = localStorage.getItem('foundable_auth_token');
+                    const tok = urlAuthToken || localStorage.getItem('foundable_auth_token');
                     if (!tok) {
                         setAuthChecked(true);
                         return;
@@ -184,6 +195,11 @@
                             setAuthToken(tok);
                             await fetchData();
                             await loadInitialAiSettings();
+                            if (urlAuthToken && gmailJustConnected) {
+                                showNotification('Signed in with Google and Gmail connected automatically!', 'success', 7000);
+                            } else if (gmailJustConnected) {
+                                showNotification('Gmail successfully connected live via OAuth!', 'success', 6000);
+                            }
                         } else {
                             localStorage.removeItem('foundable_auth_token');
                             setAuthToken('');
@@ -194,13 +210,26 @@
                 };
                 verifySession();
 
-                const urlParams = new URLSearchParams(window.location.search);
-                if (urlParams.get('gmail_connected') === 'true') {
-                    showNotification('Gmail successfully connected live via OAuth!', 'success');
-                }
                 const interval = setInterval(fetchData, 10000);
                 return () => clearInterval(interval);
             }, []);
+
+            const loginWithGoogle = async () => {
+                setAuthError('');
+                try {
+                    const res = await fetch('/api/auth/google/login');
+                    const data = await res.json();
+                    if (!res.ok) {
+                        setAuthError(data.detail || 'Google sign-in is not configured yet on this server.');
+                        return;
+                    }
+                    if (data.auth_url) {
+                        window.location.href = data.auth_url;
+                    }
+                } catch (e) {
+                    setAuthError('Could not connect to Google sign-in endpoint.');
+                }
+            };
 
             const handleAuthSubmit = async (e) => {
                 e.preventDefault();
@@ -568,6 +597,26 @@
                             <p className="text-xs text-gray-600 bg-cream p-3 rounded-xl">
                                 Your saved Gemini API key, AI model choice, Gmail connection, and business settings stay linked to your account across sessions.
                             </p>
+
+                            <button
+                                type="button"
+                                onClick={loginWithGoogle}
+                                className="w-full bg-white hover:bg-gray-50 text-navy font-bold py-3 px-4 rounded-xl text-sm border-2 border-gray-200 shadow-sm flex items-center justify-center space-x-3 transition"
+                            >
+                                <svg className="w-5 h-5" viewBox="0 0 24 24">
+                                    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"/>
+                                    <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.08.72-2.45 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.14H1.05v3.14C3.06 21.14 7.23 24 12 24z"/>
+                                    <path fill="#FBBC05" d="M5.03 14.01c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.15H1.05C.38 7.5 0 9.02 0 11.65s.38 4.15 1.05 5.5l3.98-3.14z"/>
+                                    <path fill="#EA4335" d="M12 4.75c1.79 0 3.4.62 4.67 1.83l3.5-3.5C18.07 1.19 15.3 0 12 0 7.23 0 3.06 2.86 1.05 6.95l3.98 3.14C6.01 6.94 8.76 4.75 12 4.75z"/>
+                                </svg>
+                                <span>Continue with Google (Auto-connects Gmail)</span>
+                            </button>
+
+                            <div className="flex items-center space-x-3 text-[11px] font-bold text-gray-400 uppercase">
+                                <div className="flex-1 h-px bg-gray-200"></div>
+                                <span>or use email</span>
+                                <div className="flex-1 h-px bg-gray-200"></div>
+                            </div>
 
                             {authError && (
                                 <div className="bg-red-50 border border-red-200 text-red-700 text-xs font-medium p-3 rounded-xl">

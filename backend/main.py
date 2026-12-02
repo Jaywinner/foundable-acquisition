@@ -673,8 +673,8 @@ def gmail_test(current_user: User = Depends(get_current_user), db: Session = Dep
             "detail": f"Could not reach Gmail API: {str(e)}"
         }
 
-@app.get("/api/auth/gmail/connect")
-def gmail_connect(current_user: User = Depends(get_current_user)):
+def _build_google_oauth_url(state: str) -> str:
+    from urllib.parse import urlencode
     client_id = os.environ.get("GMAIL_CLIENT_ID", "")
     if not client_id or "your_google" in client_id or client_id == "demo_client_id":
         raise HTTPException(
@@ -682,19 +682,30 @@ def gmail_connect(current_user: User = Depends(get_current_user)):
             detail="GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET are required. Please configure them in your Render Environment Variables."
         )
     redirect_uri = os.environ.get("GMAIL_REDIRECT_URI", "https://foundable-acquisition.onrender.com/api/auth/gmail/callback")
-    scope = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly"
-
-    auth_url = (
-        f"https://accounts.google.com/o/oauth2/v2/auth?"
-        f"client_id={client_id}&"
-        f"redirect_uri={redirect_uri}&"
-        f"response_type=code&"
-        f"scope={scope}&"
-        f"state=uid:{current_user.id}&"
-        f"access_type=offline&"
-        f"prompt=consent"
+    scope = (
+        "openid email profile "
+        "https://www.googleapis.com/auth/gmail.send "
+        "https://www.googleapis.com/auth/gmail.readonly"
     )
-    return {"auth_url": auth_url}
+    params = urlencode({
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": scope,
+        "state": state,
+        "access_type": "offline",
+        "prompt": "consent",
+    })
+    return f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
+
+@app.get("/api/auth/google/login")
+def google_login_url():
+    """Returns Google OAuth URL for Sign In / Sign Up with Google (auto-connects Gmail too)."""
+    return {"auth_url": _build_google_oauth_url(state="auth_login")}
+
+@app.get("/api/auth/gmail/connect")
+def gmail_connect(current_user: User = Depends(get_current_user)):
+    return {"auth_url": _build_google_oauth_url(state=f"uid:{current_user.id}")}
 
 @app.get("/api/auth/gmail/callback")
 def gmail_callback(code: str = None, error: str = None, state: str = None, db: Session = Depends(get_db)):
@@ -724,16 +735,49 @@ def gmail_callback(code: str = None, error: str = None, state: str = None, db: S
     access_token = token_data.get("access_token")
     refresh_token = token_data.get("refresh_token")
 
-    account_email = "Connected Gmail Account"
+    account_email = None
+    account_name = None
     try:
-        profile_resp = httpx.get("https://www.googleapis.com/oauth2/v1/userinfo", headers={"Authorization": f"Bearer {access_token}"}, timeout=8.0)
+        profile_resp = httpx.get(
+            "https://www.googleapis.com/oauth2/v2/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=8.0
+        )
         if profile_resp.status_code == 200:
-            account_email = profile_resp.json().get("email", account_email)
+            pinfo = profile_resp.json()
+            account_email = pinfo.get("email")
+            account_name = pinfo.get("name") or pinfo.get("given_name")
     except Exception as e:
         logger.warning(f"Failed to fetch profile email: {e}")
 
     target_uid = None
-    if state and state.startswith("uid:"):
+    session_token = None
+
+    if state == "auth_login":
+        if not account_email or "@" not in account_email:
+            raise HTTPException(status_code=400, detail="Could not retrieve Google account email during sign in.")
+        clean_email = account_email.strip().lower()
+        user = db.query(User).filter(User.email == clean_email).first()
+        if not user:
+            is_first_user = db.query(User).count() == 0
+            user = User(
+                email=clean_email,
+                name=(account_name or clean_email.split("@")[0]).strip(),
+                business_name="Foundable By Jay",
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+            if is_first_user:
+                for s in db.query(UserSettings).filter(UserSettings.user_id == None).all():
+                    s.user_id = user.id
+                for ig in db.query(Integration).filter(Integration.user_id == None).all():
+                    ig.user_id = user.id
+                db.commit()
+        _get_user_settings(user, db)
+        session_token = _issue_session(user, db)
+        target_uid = user.id
+    elif state and state.startswith("uid:"):
         try:
             target_uid = int(state.split(":", 1)[1])
         except ValueError:
@@ -757,11 +801,13 @@ def gmail_callback(code: str = None, error: str = None, state: str = None, db: S
     integration.access_token = access_token
     if refresh_token:
         integration.refresh_token = refresh_token
-    integration.account_email = account_email
+    integration.account_email = account_email or "Connected Gmail Account"
     integration.updated_at = datetime.utcnow()
     db.commit()
 
-    return RedirectResponse(url="/static/index.html?gmail_connected=true")
+    if session_token:
+        return RedirectResponse(url=f"/?auth_token={session_token}&gmail_connected=true")
+    return RedirectResponse(url="/?gmail_connected=true")
 
 def _run_discovery_background(user_id: Optional[int] = None):
     bg_db = SessionLocal()
