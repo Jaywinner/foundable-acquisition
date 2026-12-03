@@ -1059,6 +1059,7 @@ class AutopilotEngine:
         # Stage 3 + Stage 4: AI Scouting + Live HTTP & MX Verification (with 1 automatic retry if all candidates fail live checks)
         target_industries = settings.target_industries if settings and settings.target_industries else None
         verified_candidates: List[Dict[str, Any]] = []
+        candidate_names: set = set()
         rejected_notes: List[str] = []
         all_grounding_urls: List[Dict[str, str]] = []
         ai_meta: Dict[str, Any] = {}
@@ -1115,7 +1116,11 @@ class AutopilotEngine:
                 b_name = (c.get("business_name") or "").strip()
                 if not b_name:
                     continue
-                if b_name.lower() in known_names or any(ex in b_name.lower() for ex in HISTORICAL_EXCLUSIONS):
+                if (
+                    b_name.lower() in known_names
+                    or b_name.lower() in candidate_names
+                    or any(ex in b_name.lower() for ex in HISTORICAL_EXCLUSIONS)
+                ):
                     continue
 
                 raw_site = c.get("business_website")
@@ -1198,7 +1203,7 @@ class AutopilotEngine:
                     "mx_reason": mx_reason,
                     "verified_source_url": verified_src_url,
                 })
-                known_names.add(b_name.lower())
+                candidate_names.add(b_name.lower())
                 known_emails.add(chosen_email)
 
             if len(verified_candidates) >= 6:
