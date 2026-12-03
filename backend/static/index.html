@@ -29,13 +29,15 @@
     </script>
     <style>
         body { background-color: #F6F3E9; color: #2B2B2B; font-family: 'Plus Jakarta Sans', sans-serif; }
+        @keyframes notification-progress { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+        .notification-progress { transform-origin: left; animation: notification-progress linear forwards; }
     </style>
 </head>
 <body class="bg-cream text-charcoal antialiased">
     <div id="root"></div>
 
     <script type="text/babel">
-        const { useState, useEffect } = React;
+        const { useState, useEffect, useRef } = React;
 
         function App() {
             const [authToken, setAuthToken] = useState(localStorage.getItem('foundable_auth_token') || '');
@@ -57,6 +59,7 @@
             const [gmailStatus, setGmailStatus] = useState({ connected: false, email: null });
             const [aiSettings, setAiSettings] = useState({ key_configured: false, api_key_masked: '', key_source: 'none', model: 'gemini-3.5-flash-lite' });
             const [aiApiKeyInput, setAiApiKeyInput] = useState('');
+            const [clearAiApiKey, setClearAiApiKey] = useState(false);
             const [showAiKey, setShowAiKey] = useState(false);
             const [aiModelInput, setAiModelInput] = useState('gemini-3.5-flash-lite');
             const [aiCustomModel, setAiCustomModel] = useState('');
@@ -67,6 +70,7 @@
             const [sendingId, setSendingId] = useState(null);
             const [rewritingId, setRewritingId] = useState(null);
             const [notification, setNotification] = useState(null);
+            const notificationTimer = useRef(null);
             const [showAddModal, setShowAddModal] = useState(false);
             const [showReportModal, setShowReportModal] = useState(false);
             const [newProspect, setNewProspect] = useState({
@@ -120,9 +124,6 @@
                             setAiModelInput('__custom__');
                             setAiCustomModel(aiData.model);
                         }
-                    }
-                    if (aiData.api_key_masked) {
-                        setAiApiKeyInput(aiData.api_key_masked);
                     }
                 } catch (e) {}
             };
@@ -211,7 +212,10 @@
                 verifySession();
 
                 const interval = setInterval(fetchData, 10000);
-                return () => clearInterval(interval);
+                return () => {
+                    clearInterval(interval);
+                    if (notificationTimer.current) clearTimeout(notificationTimer.current);
+                };
             }, []);
 
             const loginWithGoogle = async () => {
@@ -308,18 +312,22 @@
             const saveAiSettings = async () => {
                 setAiSaving(true);
                 try {
+                    const payload = { model: getSelectedModelName() };
+                    if (clearAiApiKey) {
+                        payload.clear_api_key = true;
+                    } else if (aiApiKeyInput.trim()) {
+                        payload.api_key = aiApiKeyInput.trim();
+                    }
                     const res = await apiFetch('/api/settings/ai', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            api_key: aiApiKeyInput,
-                            model: getSelectedModelName(),
-                        }),
+                        body: JSON.stringify(payload),
                     });
                     const data = await res.json();
                     if (res.ok) {
                         setAiSettings(data);
-                        if (data.api_key_masked) setAiApiKeyInput(data.api_key_masked);
+                        setAiApiKeyInput('');
+                        setClearAiApiKey(false);
                         showNotification(data.message || 'AI Settings saved!', 'success', 6000);
                         fetchData();
                     } else {
@@ -550,8 +558,19 @@
             };
 
             const showNotification = (msg, type, duration = 5000) => {
-                setNotification({ msg, type });
-                setTimeout(() => setNotification(null), duration);
+                if (notificationTimer.current) clearTimeout(notificationTimer.current);
+                const id = `${Date.now()}-${Math.random()}`;
+                setNotification({ msg, type, duration, id });
+                notificationTimer.current = setTimeout(() => {
+                    setNotification(current => current && current.id === id ? null : current);
+                    notificationTimer.current = null;
+                }, duration);
+            };
+
+            const dismissNotification = () => {
+                if (notificationTimer.current) clearTimeout(notificationTimer.current);
+                notificationTimer.current = null;
+                setNotification(null);
             };
 
             if (!authChecked) {
@@ -770,13 +789,23 @@
                     <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full">
                         {/* Notification Toast */}
                         {notification && (
-                            <div className={`mb-6 p-4 rounded-xl text-white font-medium shadow-xl flex items-center justify-between ${
+                            <div
+                                key={notification.id}
+                                role={notification.type === 'error' ? 'alert' : 'status'}
+                                aria-live={notification.type === 'error' ? 'assertive' : 'polite'}
+                                className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-[100] w-[calc(100%-2rem)] max-w-xl overflow-hidden rounded-2xl p-4 text-white font-medium shadow-2xl flex items-center justify-between ${
                                 notification.type === 'success' ? 'bg-emerald-600' :
                                 notification.type === 'info' ? 'bg-blue-600' :
                                 notification.type === 'warning' ? 'bg-amber-600' : 'bg-red-600'
-                            }`}>
+                            }`}
+                            >
                                 <span>{notification.msg}</span>
-                                <button onClick={() => setNotification(null)} className="font-bold ml-4">✕</button>
+                                <button onClick={dismissNotification} aria-label="Dismiss notification" className="font-bold ml-4">✕</button>
+                                <span
+                                    aria-hidden="true"
+                                    className="notification-progress absolute bottom-0 left-0 h-1 w-full bg-white/70"
+                                    style={{ animationDuration: `${notification.duration}ms` }}
+                                />
                             </div>
                         )}
 
@@ -1309,8 +1338,8 @@
                                                         <input
                                                             type={showAiKey ? 'text' : 'password'}
                                                             value={aiApiKeyInput}
-                                                            onChange={(e) => setAiApiKeyInput(e.target.value)}
-                                                            placeholder="AIzaSy..."
+                                                            onChange={(e) => { setAiApiKeyInput(e.target.value); setClearAiApiKey(false); }}
+                                                            placeholder={aiSettings.key_source === 'database' ? 'Saved for this account — leave blank to keep it' : aiSettings.key_configured ? 'Configured on the server' : 'AIzaSy...'}
                                                             className="w-full px-4 py-2.5 bg-white rounded-xl text-sm border font-mono"
                                                         />
                                                         <button
@@ -1321,6 +1350,15 @@
                                                             {showAiKey ? 'Hide' : 'Show'}
                                                         </button>
                                                     </div>
+                                                    {aiSettings.key_source === 'database' && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setClearAiApiKey(!clearAiApiKey); setAiApiKeyInput(''); }}
+                                                            className={`mt-2 text-[11px] font-bold ${clearAiApiKey ? 'text-red-700' : 'text-red-600 hover:text-red-800'}`}
+                                                        >
+                                                            {clearAiApiKey ? 'Saved key will be removed when you save' : 'Remove saved key'}
+                                                        </button>
+                                                    )}
                                                     <p className="text-[11px] text-gray-500 mt-1">
                                                         Get a key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="text-teal underline">Google AI Studio ↗</a>. Stored securely on your server.
                                                     </p>

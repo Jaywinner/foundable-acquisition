@@ -23,6 +23,7 @@ import socket
 import random
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import httpx
 import requests
 from datetime import datetime, timedelta
@@ -42,11 +43,28 @@ HISTORICAL_EXCLUSIONS = {
 DISQUALIFIED_DOMAINS = {
     "example.com", "example.org", "example.net", "test.com",
     "invalid.com", "placeholder.com", "sample.net", "domain.com",
-    "yoursite.com", "business.com", "company.com", "wixpress.com",
-    "sentry.io", "squarespace.com", "shopify.com"
+    "yoursite.com", "yourdomain.com", "business.com", "company.com",
+    "wixpress.com", "wix.com", "sentry.io", "squarespace.com",
+    "shopify.com", "godaddy.com", "wordpress.com", "wordpress.org",
+    "weebly.com", "cloudflare.com", "amazonaws.com", "mailchimp.com",
+    "constantcontact.com", "klaviyo.com", "hubspot.com", "google.com"
 }
 
-# 120 REAL COMMUNITY, DIRECTORY, LOCAL & BUYER PLATFORMS (NO PROHIBITED FREELANCE GIGS)
+INVALID_EMAIL_PREFIXES = {
+    "noreply", "no-reply", "donotreply", "do-not-reply", "mailer-daemon",
+    "postmaster", "bounce", "bounces", "abuse", "privacy", "legal", "dmca",
+    "spam", "filler", "placeholder", "example", "test", "demo", "user",
+    "yourname", "name", "email", "someone", "admin@localhost", "webmaster",
+    "hostmaster", "root", "daemon", "null", "devnull", "unsubscribe",
+    "notifications", "notification", "automated", "system"
+}
+
+FREE_WEBMAIL_DOMAINS = {
+    "gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com",
+    "live.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com"
+}
+
+# 156 REAL COMMUNITY, DIRECTORY, CHAMBER, MUNICIPAL & TRADE PLATFORMS (NO PROHIBITED FREELANCE GIGS)
 COMMUNITY_SOURCES_POOL = [
     # Neighborhood & Local Town Platforms (Priority 1)
     {"name": "Nextdoor Community Discussions", "domain": "nextdoor.com", "tier": 1, "region": "US/UK/CA"},
@@ -176,7 +194,45 @@ COMMUNITY_SOURCES_POOL = [
     {"name": "British Institute of Professional Photography", "domain": "bipp.com", "tier": 3, "region": "UK"},
     {"name": "Canadian Association of Professional Photographers", "domain": "capic.org", "tier": 3, "region": "CA"},
     {"name": "American Society of Interior Designers", "domain": "asid.org", "tier": 3, "region": "US"},
-    {"name": "British Institute of Interior Design", "domain": "biid.org.uk", "tier": 3, "region": "UK"}
+    {"name": "British Institute of Interior Design", "domain": "biid.org.uk", "tier": 3, "region": "UK"},
+
+    # Extended Regional Chambers, Main Streets, Artisans & Global English Hubs (36 Additional Vetted Sources -> 156 Total)
+    {"name": "Greater Austin Chamber of Commerce", "domain": "austinchamber.com", "tier": 2, "region": "US-TX"},
+    {"name": "Seattle Metropolitan Chamber", "domain": "seattlechamber.com", "tier": 2, "region": "US-WA"},
+    {"name": "Portland Metro Chamber", "domain": "portlandmetrochamber.com", "tier": 2, "region": "US-OR"},
+    {"name": "Denver Metro Chamber of Commerce", "domain": "denverchamber.org", "tier": 2, "region": "US-CO"},
+    {"name": "Nashville Area Chamber of Commerce", "domain": "nashvillechamber.com", "tier": 2, "region": "US-TN"},
+    {"name": "Asheville Area Chamber of Commerce", "domain": "ashevillechamber.org", "tier": 2, "region": "US-NC"},
+    {"name": "Charleston Metro Chamber", "domain": "charlestonchamber.org", "tier": 2, "region": "US-SC"},
+    {"name": "Savannah Area Chamber of Commerce", "domain": "savannahchamber.com", "tier": 2, "region": "US-GA"},
+    {"name": "Chicagoland Chamber of Commerce", "domain": "chicagolandchamber.org", "tier": 2, "region": "US-IL"},
+    {"name": "Greater Boston Chamber of Commerce", "domain": "bostonchamber.com", "tier": 2, "region": "US-MA"},
+    {"name": "Greater Miami Chamber of Commerce", "domain": "miamichamber.com", "tier": 2, "region": "US-FL"},
+    {"name": "Minneapolis Regional Chamber", "domain": "mplschamber.com", "tier": 2, "region": "US-MN"},
+    {"name": "St. Louis Regional Chamber", "domain": "greaterstlinc.com", "tier": 2, "region": "US-MO"},
+    {"name": "Salt Lake Chamber", "domain": "slchamber.com", "tier": 2, "region": "US-UT"},
+    {"name": "San Diego Regional Chamber", "domain": "sdchamber.org", "tier": 2, "region": "US-CA"},
+    {"name": "Knoxville Chamber of Commerce", "domain": "knoxvillechamber.com", "tier": 2, "region": "US-TN"},
+    {"name": "Boise Metro Chamber", "domain": "boisechamber.org", "tier": 2, "region": "US-ID"},
+    {"name": "Portland Maine Regional Chamber", "domain": "portlandregion.com", "tier": 2, "region": "US-ME"},
+    {"name": "Independent Bookshops Association US", "domain": "bookweb.org", "tier": 3, "region": "US"},
+    {"name": "Booksellers Association UK & Ireland", "domain": "booksellers.org.uk", "tier": 3, "region": "UK"},
+    {"name": "Specialty Coffee Association", "domain": "sca.coffee", "tier": 3, "region": "US/Global"},
+    {"name": "Independent Coffee Shops UK", "domain": "theloveofcoffee.co.uk", "tier": 3, "region": "UK"},
+    {"name": "Society of American Florists", "domain": "safnow.org", "tier": 3, "region": "US"},
+    {"name": "British Florist Association", "domain": "britishfloristassociation.org", "tier": 3, "region": "UK"},
+    {"name": "Independent Garden Centers Association", "domain": "garden-centers.org", "tier": 3, "region": "US"},
+    {"name": "Horticultural Trades Association UK", "domain": "hta.org.uk", "tier": 3, "region": "UK"},
+    {"name": "Auto Care Association Independent Shops", "domain": "autocare.org", "tier": 3, "region": "US"},
+    {"name": "Independent Garage Association UK", "domain": "independentgarageassociation.co.uk", "tier": 3, "region": "UK"},
+    {"name": "Victorian Chamber of Commerce Australia", "domain": "victorianchamber.com.au", "tier": 2, "region": "AU"},
+    {"name": "Business NSW Australia", "domain": "businessnsw.com", "tier": 2, "region": "AU"},
+    {"name": "Brisbane Small Business Hub", "domain": "businessbrisbane.com.au", "tier": 2, "region": "AU"},
+    {"name": "Auckland Business Chamber NZ", "domain": "aucklandchamber.co.nz", "tier": 2, "region": "NZ"},
+    {"name": "Cork Chamber of Commerce Ireland", "domain": "corkchamber.ie", "tier": 2, "region": "IE"},
+    {"name": "Galway Chamber Ireland", "domain": "galwaychamber.com", "tier": 2, "region": "IE"},
+    {"name": "Independent Brewers Association", "domain": "brewersassociation.org", "tier": 3, "region": "US"},
+    {"name": "SIBA Independent Brewers UK", "domain": "siba.co.uk", "tier": 3, "region": "UK"}
 ]
 
 # Thread-safe live discovery progress tracker for dashboard polling
@@ -302,7 +358,7 @@ class GeminiResearchClient:
                 settings = None
                 if user_id is not None:
                     settings = db_session.query(UserSettings).filter(UserSettings.user_id == user_id).first()
-                if not settings:
+                else:
                     settings = db_session.query(UserSettings).first()
                 if settings:
                     if not final_key and settings.ai_api_key and settings.ai_api_key.strip():
@@ -315,7 +371,10 @@ class GeminiResearchClient:
 
                 if not final_key:
                     iq = db_session.query(Integration).filter(Integration.service_name == "gemini")
-                    integration = (iq.filter(Integration.user_id == user_id).first() if user_id is not None else None) or iq.first()
+                    integration = (
+                        iq.filter(Integration.user_id == user_id).first()
+                        if user_id is not None else iq.first()
+                    )
                     if integration and integration.access_token:
                         final_key = integration.access_token.strip()
                         key_source = "integration"
@@ -497,6 +556,7 @@ class GeminiResearchClient:
         rejected_feedback: Optional[List[str]] = None,
         target_industries: Optional[List[str]] = None,
         user_id: Optional[int] = None,
+        city_focus_override: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], Optional[str], Dict[str, Any]]:
         """
         Uses Gemini (with Google Search grounding if available on the key) to identify
@@ -505,46 +565,46 @@ class GeminiResearchClient:
         """
         sources_text = "\n".join(
             f"- {s['name']} ({s['domain']}, {s['region']})"
-            for s in (sources_sample or COMMUNITY_SOURCES_POOL[:10])
+            for s in (sources_sample or COMMUNITY_SOURCES_POOL[:25])
         )
-        exclusions = sorted(list((exclude_names or set()) | HISTORICAL_EXCLUSIONS))[:40]
-        industries_text = ", ".join(target_industries[:10]) if target_industries else (
+        exclusions = sorted(list((exclude_names or set()) | HISTORICAL_EXCLUSIONS))[:60]
+        industries_text = ", ".join(target_industries[:12]) if target_industries else (
             "bakeries, roofing contractors, plumbing companies, local restaurants, florists, "
-            "landscaping businesses, auto repair shops, specialty retailers, artisan food makers"
+            "landscaping businesses, auto repair shops, specialty retailers, artisan food makers, independent bookstores, craft roasteries"
         )
 
         retry_note = ""
         if rejected_feedback:
             retry_note = (
-                "\nIMPORTANT RETRY INSTRUCTION: The previous batch had unreachable websites or invalid domains: "
-                + "; ".join(rejected_feedback)
+                "\nIMPORTANT NOTE: Avoid unreachable or parked domains like: "
+                + "; ".join(rejected_feedback[:8])
                 + ". Return ONLY real, currently operating independent businesses whose live domain resolves right now.\n"
             )
 
-        city_focus = random.choice([
-            "Austin TX, St. Louis MO, Portland OR, Bristol UK, Calgary AB",
-            "Chicago IL, Asheville NC, Seattle WA, Manchester UK, Vancouver BC",
-            "Denver CO, Charleston SC, Boston MA, Edinburgh UK, Toronto ON",
-            "Nashville TN, San Diego CA, Savannah GA, Leeds UK, Montreal QC",
+        city_focus = city_focus_override or random.choice([
+            "Austin TX, St. Louis MO, Bristol UK, Calgary AB, Melbourne AU, Auckland NZ",
+            "Chicago IL, Seattle WA, Manchester UK, Vancouver BC, Dublin IE, Brisbane AU",
+            "Denver CO, Boston MA, Edinburgh UK, Toronto ON, Sydney AU, Cork IE",
+            "Nashville TN, San Diego CA, Leeds UK, Montreal QC, Perth AU, Wellington NZ",
         ])
 
         prompt = (
             "You are the Autonomous Community Buyer Discovery Agent for Foundable By Jay (Lane 3: Small Business Buyer Discovery).\n"
             "Foundable By Jay provides: mobile-friendly website design, redesigns, website consolidation, Shopify/e-commerce setup, "
             "quote/booking systems, and Google Business Profile optimization for independent small businesses.\n\n"
-            f"Task: Identify 6 REAL, currently operating, well-established independent small businesses (local bakeries, restaurants, "
-            f"breweries, independent bookstores, florists, auto shops, specialty food shops, local trades — NOT national chains, NOT franchises, NOT fictional companies) "
+            f"Task: Identify 8 REAL, currently operating, well-established independent small businesses (local bakeries, restaurants, "
+            f"breweries, independent bookstores, florists, auto shops, specialty food shops, garden centers, local trades — NOT national chains, NOT franchises, NOT fictional companies) "
             f"in cities such as {city_focus} across industries like: {industries_text}.\n"
             "Cross-reference community/chamber/guild platforms such as:\n"
             + sources_text + "\n\n"
             "STRICT ANTI-HALLUCINATION RULES:\n"
-            "1. Every business_name and business_website MUST belong to a real, verifiable business whose official website domain you know with high certainty (e.g., an established local bakery, smokehouse, roastery, independent hardware/book/garden shop, or local contractor).\n"
+            "1. Every business_name and business_website MUST belong to a real, verifiable business whose official website domain you know with high certainty.\n"
             "2. NEVER guess or invent generic-sounding domain names like city+trade.com.\n"
-            "3. Include the business's real public contact email (matching their real domain) if known, or leave as \"\" so our live crawler can extract it from their contact page.\n"
+            "3. Only include contact_email if it is a genuine public contact email on that business's domain; otherwise leave contact_email as \"\" so our live crawler extracts their real email directly from their website/contact page.\n"
             "4. NEVER use Upwork, Fiverr, Freelancer, Bark, Thumbtack, Taskrabbit, Reddit, or LinkedIn.\n"
             "5. Exclude all of these already-known businesses: " + ", ".join(exclusions) + ".\n"
             + retry_note +
-            "\nReturn ONLY a strict JSON array of 6 objects with exact keys:\n"
+            "\nReturn ONLY a strict JSON array of 12 objects with exact keys:\n"
             "business_name, contact_name, contact_email, business_category, city, country, "
             "business_website, original_source, source_url, problem_description, project_scope, lead_score"
         )
@@ -591,8 +651,8 @@ class GeminiResearchClient:
         positioning: str = "I help small businesses get online the right way so people can find them and understand them.",
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         """
-        Uses Gemini to verify qualification gates and write a warm, friendly, personality-filled 1-to-1 email
-        grounded strictly in verified live website facts — ending with a light joke or smile-worthy note.
+        Uses Gemini to verify qualification gates and write a warm, personally tailored 1-to-1 email
+        grounded strictly in verified live website facts.
         """
         prompt = (
             f"You are the Fact-Check & Friendly Outreach Writer for {business_brand} (written in {sender_name}'s voice).\n"
@@ -610,13 +670,14 @@ class GeminiResearchClient:
             f"- Observed Technical Findings: {', '.join(site_audit.get('findings', [])) or 'Standard site review'}\n"
             f"- Email Verification: {email_status_msg}\n"
             f"- Initial Opportunity Note: {candidate.get('problem_description')}\n\n"
-            "TONE & PERSONALITY INSTRUCTIONS (VERY IMPORTANT):\n"
-            "1. Sound like a genuinely friendly, warm, real human — NOT a stiff corporate sales bot. Skip boring openers like 'I hope this email finds you well'.\n"
-            "2. Reference ONLY real verified observations from above (e.g., mobile layout/viewport check, page load speed, SSL, or clear quote/booking opportunity) in plain everyday words.\n"
-            "3. Keep it concise, helpful, zero-pressure, and upbeat.\n"
-            "4. END WITH A SMILE: Wrap up with a warm, fun, lighthearted P.S. or closing line — include a clever, friendly, wholesome joke or playful one-liner related to their business/industry or website life that genuinely makes the reader smile (nothing cheesy, sarcastic, or unprofessional).\n"
-            "5. Address a person by first name ONLY if Contact Name is a real person's name (otherwise say 'Hi there!' or 'Hey [Business] team,').\n"
-            f"6. Sign off cleanly with:\nCheers,\n{sender_name}\n{business_brand}\n(Do NOT put the prospect's URL in your signature.)\n\n"
+            "TONE & VOICE (CRITICAL — READ CAREFULLY):\n"
+            "1. Write like a warm, genuinely observant friend who actually knows their neighborhood and respects what they've built — 'vibes on vibes', that lovely 'wait, do I know this person?' warmth.\n"
+            "2. NEVER use cheesy dad-jokes, weird forced puns, corporate jargon, 'I hope this email finds you well', or pushy sales language.\n"
+            "3. Personalize deeply to THEM: start by genuinely noticing something real about their craft, their city, or the vibe of their business/page title.\n"
+            "4. Share ONLY real verified observations from above (e.g., mobile layout/viewport check, load speed, SSL, or making it easier for locals to book/order on mobile) — framed softly as wanting more people in their town to experience what they do.\n"
+            "5. Make them finish with a genuine, feel-good smile — effortless warmth, relatable human charm (e.g., a light, warm remark about how good food/great craft shouldn't be hidden behind a clunky mobile menu, or rooting for their week ahead), never weird or over-the-top.\n"
+            "6. Address a person by first name ONLY if Contact Name is a real person's name (otherwise say 'Hey there!' or 'Hey [Business] team,').\n"
+            f"7. Sign off warmly and naturally with:\nWarmly,\n{sender_name}\n{business_brand}\n(Do NOT put the prospect's URL in your signature.)\n\n"
             "Return ONLY a strict JSON object with keys:\n"
             "verified_business_name (str), lead_score (int, 65-95), project_scope (str), opportunity_analysis (str), email_subject (str), email_draft (str)"
         )
@@ -646,7 +707,7 @@ class GeminiResearchClient:
         business_brand: str = "Foundable By Jay",
         positioning: str = "I help small businesses get online the right way so people can find them and understand them.",
     ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
-        """Regenerates a fresh, warm, friendly email with personality and a smile-worthy joke for an existing prospect."""
+        """Regenerates a warm, personally tailored email for an existing prospect."""
         prompt = (
             f"Rewrite the outreach email from {sender_name} at {business_brand} for this verified small business prospect.\n"
             f"Positioning: '{positioning}'\n\n"
@@ -656,8 +717,9 @@ class GeminiResearchClient:
             f"- Location: {prospect.city}, {prospect.country}\n"
             f"- Website: {prospect.business_website}\n"
             f"- Verified Findings / Opportunity: {prospect.opportunity_analysis or prospect.recommended_service}\n\n"
-            "Make it warm, conversational, zero-pressure, and memorable — give it real human personality and end with a fun, lighthearted, wholesome joke or playful P.S. tailored to their line of work so the reader finishes smiling!\n"
-            f"Sign off with:\nCheers,\n{sender_name}\n{business_brand}\n\n"
+            "Write this like a warm, genuine note from someone who actually appreciates what they do in their city — 'vibes on vibes', that lovely 'I feel like I know this person' warmth. "
+            "Reference their specific business, town, and the verified site opportunity naturally, zero corporate stiffness, zero weird/forced dad jokes, just effortless human charm and a warm closing wish that leaves them smiling.\n"
+            f"Sign off with:\nWarmly,\n{sender_name}\n{business_brand}\n\n"
             "Return ONLY a strict JSON object with keys: email_subject (str), email_draft (str)"
         )
         res = GeminiResearchClient.call_gemini(
@@ -738,6 +800,33 @@ class LiveVerifier:
             return False, None, None
 
     @staticmethod
+    def _is_valid_candidate_email_format(em: str) -> bool:
+        if not em or len(em) > 254 or em.count("@") != 1:
+            return False
+        local, domain = em.split("@", 1)
+        local = local.lower().strip()
+        domain = domain.lower().strip()
+        if not local or len(local) > 64 or not domain or "." not in domain:
+            return False
+        if local.startswith(".") or local.endswith(".") or ".." in local:
+            return False
+        if not re.fullmatch(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+", local):
+            return False
+        domain_labels = domain.split(".")
+        if any(not label or len(label) > 63 or label.startswith("-") or label.endswith("-") for label in domain_labels):
+            return False
+        if local in INVALID_EMAIL_PREFIXES or any(local.startswith(p + "+") or local.startswith(p + ".") for p in ("noreply", "no-reply", "donotreply")):
+            return False
+        if re.match(r"^[0-9.]+$", local) or local.startswith("u00"):
+            return False
+        bad_exts = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js", ".woff", ".ttf", ".ico")
+        if any(em.endswith(ext) or domain.endswith(ext) for ext in bad_exts):
+            return False
+        if domain in DISQUALIFIED_DOMAINS or any(bad in domain for bad in ("sentry", "example", "wixpress", "godaddy", "squarespace", "shopify", "wordpress", "cloudflare", "amazonaws")):
+            return False
+        return True
+
+    @staticmethod
     def _extract_public_emails(html_text: str) -> List[str]:
         if not html_text:
             return []
@@ -745,13 +834,9 @@ class LiveVerifier:
         mailto_matches = re.findall(r'mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})', html_text, re.I)
         general_matches = re.findall(r'\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b', html_text)
         seen = set()
-        bad_exts = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js", ".woff")
         for email in mailto_matches + general_matches:
             em = email.lower().strip()
-            if em in seen or any(em.endswith(ext) for ext in bad_exts):
-                continue
-            domain = em.split("@")[-1]
-            if domain in DISQUALIFIED_DOMAINS or "sentry" in domain or "example" in domain:
+            if em in seen or not LiveVerifier._is_valid_candidate_email_format(em):
                 continue
             seen.add(em)
             found.append(em)
@@ -884,11 +969,14 @@ class AutopilotEngine:
         """
         Validates email deliverability via syntax and DNS MX lookup without guessing or fabrication.
         """
-        if not email or "@" not in email:
+        if not LiveVerifier._is_valid_candidate_email_format(email):
             return False, "No public email address found."
 
         domain = email.split("@")[-1].lower().strip()
-        if domain in DISQUALIFIED_DOMAINS:
+        if domain in DISQUALIFIED_DOMAINS or any(
+            blocked in domain
+            for blocked in ("sentry", "example", "wixpress", "godaddy", "squarespace", "shopify", "wordpress", "cloudflare", "amazonaws")
+        ):
             return False, f"Disqualified placeholder domain ({domain})"
 
         try:
@@ -903,7 +991,7 @@ class AutopilotEngine:
         """
         Full Autonomous Lane 3 Execution with Live AI Research & Real Verification:
         1. Validates user's Gemini API key & chosen model
-        2. Selects priority sources across the 120-source community pool
+        2. Selects priority sources across the expanded community source pool
         3. Calls Gemini AI (with Google Search grounding if supported by key)
         4. Live-verifies every website URL, source URL, and public contact email via HTTP + DNS MX
         5. Runs second-pass Gemini fact-check & personalized outreach drafting on verified findings
@@ -913,8 +1001,8 @@ class AutopilotEngine:
 
         settings = (
             db_session.query(UserSettings).filter(UserSettings.user_id == user_id).first()
-            if user_id is not None else None
-        ) or db_session.query(UserSettings).first()
+            if user_id is not None else db_session.query(UserSettings).first()
+        )
         user_obj = (
             db_session.query(User).filter(User.id == user_id).first()
             if user_id is not None else db_session.query(User).first()
@@ -958,19 +1046,12 @@ class AutopilotEngine:
         known_names = set(p.business_name.lower().strip() for p in existing_records if p.business_name)
         known_emails = set(p.contact_email.lower().strip() for p in existing_records if p.contact_email)
 
-        # Stage 2: Select rotating slice of 120-source pool
-        us_sources = [s for s in COMMUNITY_SOURCES_POOL if s["region"].startswith("US")]
-        uk_sources = [s for s in COMMUNITY_SOURCES_POOL if s["region"].startswith("UK") or s["region"] == "IE"]
-        ca_sources = [s for s in COMMUNITY_SOURCES_POOL if s["region"].startswith("CA")]
-        sample_sources = (
-            random.sample(us_sources, min(8, len(us_sources)))
-            + random.sample(uk_sources, min(4, len(uk_sources)))
-            + random.sample(ca_sources, min(2, len(ca_sources)))
-        )
+        # Stage 2: Research across 120 rotating sources from the expanded pool.
+        sample_sources = random.sample(COMMUNITY_SOURCES_POOL, min(120, len(COMMUNITY_SOURCES_POOL)))
 
         _log_step(
             "2. Community Source Selection",
-            f"Auditing {len(sample_sources)} priority platforms from the {len(COMMUNITY_SOURCES_POOL)}-source pool (US/UK/CA).",
+            f"Researching across {len(sample_sources)} rotating platforms from the {len(COMMUNITY_SOURCES_POOL)}-source pool.",
             status="done",
             progress_pct=20,
         )
@@ -986,7 +1067,7 @@ class AutopilotEngine:
             stage_label = "3. Gemini AI Discovery" if attempt == 0 else "3b. Gemini AI Retry Pass"
             _log_step(
                 stage_label,
-                f"Querying {model_name} for operating independent businesses across US, UK & Canada...",
+                f"Querying {model_name} for operating independent businesses across the expanded research area...",
                 status="running",
                 progress_pct=35 if attempt == 0 else 50,
             )
@@ -1052,7 +1133,7 @@ class AutopilotEngine:
                     _log_step("4. Live Website & Link Verification", f"Rejected {msg}", status="warning")
                     continue
 
-                # Determine real contact email: prefer verified extracted email from live website, or verify AI-supplied email
+                # Only trust public emails found on the verified business website, never AI-only guesses.
                 ai_email = (c.get("contact_email") or "").strip().lower()
                 site_emails = site_audit.get("extracted_emails") or []
                 chosen_email = ""
@@ -1060,7 +1141,12 @@ class AutopilotEngine:
                 mx_reason = "No public email found on site"
 
                 candidate_emails = []
-                for em in site_emails + ([ai_email] if ai_email else []):
+                eligible_emails = [
+                    em for em in site_emails
+                    if LiveVerifier._is_valid_candidate_email_format(em)
+                ]
+
+                for em in eligible_emails:
                     if em and em not in candidate_emails:
                         candidate_emails.append(em)
 
@@ -1075,14 +1161,13 @@ class AutopilotEngine:
                         mx_reason = reason
 
                 if not mx_ok:
-                    # If website is live & verified but no public email was scraped, do not save broken/fake email
-                    if ai_email:
-                        msg = f"{b_name}: email '{ai_email}' failed DNS MX verification ({mx_reason}) and no public email found on {site_audit['final_url']}"
+                    if ai_email and ai_email not in eligible_emails and not eligible_emails:
+                        msg = f"{b_name}: AI-supplied email '{ai_email}' was not found on the verified website; no confirmed public email was available."
                         rejected_notes.append(msg)
                         _log_step("4. Live Website & Link Verification", f"Skipped {msg}", status="warning")
                         continue
                     else:
-                        msg = f"{b_name}: live site verified at {site_audit['final_url']}, but no public email found on homepage/contact page."
+                        msg = f"{b_name}: live site verified at {site_audit['final_url']}, but no public email passed syntax and DNS/MX verification ({mx_reason})."
                         rejected_notes.append(msg)
                         _log_step("4. Live Website & Link Verification", f"Skipped {msg}", status="warning")
                         continue
@@ -1113,8 +1198,10 @@ class AutopilotEngine:
                     "mx_reason": mx_reason,
                     "verified_source_url": verified_src_url,
                 })
+                known_names.add(b_name.lower())
+                known_emails.add(chosen_email)
 
-            if len(verified_candidates) >= 2:
+            if len(verified_candidates) >= 6:
                 break
 
         # Record search queries in DB
@@ -1337,7 +1424,7 @@ class AutopilotEngine:
 """
 
         summary_text = (
-            f"Discovery completed using {model_name}. Audited {len(sample_sources)} priority platforms (120-source pool), "
+            f"Discovery completed using {model_name}. Researched {len(sample_sources)} rotating platforms ({len(COMMUNITY_SOURCES_POOL)}-source pool), "
             f"live-verified websites & DNS MX records. Added {new_added} new verified prospect(s) "
             f"({len(rejected_notes)} rejected by anti-hallucination verification). "
             f"Total tracked: {len(all_prospects)} ({len(qualified_buyers)} HOT, {len(watchlist)} Watchlist)."
@@ -1348,7 +1435,7 @@ class AutopilotEngine:
             report_record = DailyReportRecord(
                 report_date=today_str,
                 queries_executed=queries_recorded,
-                sources_investigated=len(COMMUNITY_SOURCES_POOL),
+                sources_investigated=len(sample_sources),
                 businesses_discovered=len(all_prospects),
                 duplicates_removed=len(rejected_notes),
                 prospects_researched=len(all_prospects),
@@ -1363,7 +1450,7 @@ class AutopilotEngine:
             db_session.add(report_record)
         else:
             report_record.queries_executed = queries_recorded
-            report_record.sources_investigated = len(COMMUNITY_SOURCES_POOL)
+            report_record.sources_investigated = len(sample_sources)
             report_record.businesses_discovered = len(all_prospects)
             report_record.duplicates_removed = len(rejected_notes)
             report_record.prospects_researched = len(all_prospects)
@@ -1395,7 +1482,7 @@ class AutopilotEngine:
             "watchlist_count": len(watchlist),
             "rejected_count": len(rejected_notes),
             "queries_executed": queries_recorded,
-            "sources_investigated": len(COMMUNITY_SOURCES_POOL),
+            "sources_investigated": len(sample_sources),
             "model_used": model_name,
             "message": f"AI Discovery ({model_name}) complete: added {new_added} live-verified prospect(s) ({len(qualified_buyers)} HOT, {len(watchlist)} watchlist).",
         }

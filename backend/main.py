@@ -907,12 +907,10 @@ def save_ai_settings(payload: dict, current_user: User = Depends(get_current_use
     settings = _get_user_settings(current_user, db)
 
     raw_key = payload.get("api_key")
-    if raw_key is not None:
-        cleaned = raw_key.strip()
-        if cleaned == "":
-            settings.ai_api_key = None
-        elif "..." not in cleaned:
-            settings.ai_api_key = cleaned
+    if payload.get("clear_api_key") is True:
+        settings.ai_api_key = None
+    elif isinstance(raw_key, str) and raw_key.strip() and "..." not in raw_key:
+        settings.ai_api_key = raw_key.strip()
 
     raw_model = payload.get("model")
     if raw_model and raw_model.strip():
